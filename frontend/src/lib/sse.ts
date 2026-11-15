@@ -52,6 +52,14 @@ function parseSseBlock(block: string): AgentSseEvent | null {
   if (eventName === "done") {
     return { event: "done", data: parsed as AgentDoneEvent };
   }
+  if (eventName === "error") {
+    const errObj = parsed as { code?: string; message?: string };
+    throw new ApiClientError({
+      status: 503,
+      code: errObj?.code ?? "stream_error",
+      message: errObj?.message ?? "AI assistant stream encountered an error.",
+    });
+  }
 
   return null;
 }

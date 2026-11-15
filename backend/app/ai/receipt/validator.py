@@ -144,11 +144,12 @@ def normalize_and_validate_extraction(
 ) -> tuple[EditableReceiptDraft, list[ValidationWarning]]:
     """Separate SGR deposit lines from product items and build an initial EditableReceiptDraft."""
     product_items: list[EditableDraftItem] = []
-    separated_deposit = quantize_money(extracted.container_deposit_total)
+    footer_deposit = quantize_money(extracted.container_deposit_total)
+    line_deposits_sum = Decimal("0.00")
 
     for item in extracted.items:
         if is_sgr_deposit_item(item.raw_name, item.is_deposit_line):
-            separated_deposit += quantize_money(item.total_price)
+            line_deposits_sum += quantize_money(item.total_price)
             continue
 
         product_items.append(
@@ -167,6 +168,12 @@ def normalize_and_validate_extraction(
                 confidence=item.confidence,
             )
         )
+
+    # Avoid double-counting if model populated both footer deposit and SGR line items
+    if line_deposits_sum > Decimal("0.00") and footer_deposit == line_deposits_sum:
+        separated_deposit = line_deposits_sum
+    else:
+        separated_deposit = footer_deposit + line_deposits_sum
 
     subtotal = quantize_money(extracted.subtotal)
     if subtotal == Decimal("0.00") and product_items:

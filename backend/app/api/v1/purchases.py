@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user_id
+from app.core.config import SupportedCurrency
 from app.db.session import get_db_session
 from app.schemas.purchase import (
     PurchaseCreateRequest,
@@ -39,7 +40,7 @@ async def get_purchases(
     store_id: uuid.UUID | None = None,
     category_id: uuid.UUID | None = None,
     product_id: uuid.UUID | None = None,
-    currency: str | None = None,
+    currency: SupportedCurrency | None = None,
     q: str | None = None,
     session: AsyncSession = Depends(get_db_session),
     user_id: uuid.UUID = Depends(get_current_user_id),

@@ -22,6 +22,7 @@ from app.ai.tools.read_tools import (
 )
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.core.telemetry import TelemetryRecorder
 from app.db.base import utcnow
 from app.models.agent import Conversation, Message
 from app.models.profile import Profile
@@ -105,8 +106,27 @@ class ScriptedAgentModelRunner:
 class OpenRouterAgentModelRunner:
     """Provider-agnostic OpenRouter ZDR tool-calling model runner (Claude / GPT / etc.)."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: httpx.BaseTransport | httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self._settings = settings
+        self._transport = transport
+
+    async def _post(
+        self, url: str, headers: dict[str, str], payload: dict[str, Any]
+    ) -> httpx.Response:
+        if self._transport is not None and not isinstance(
+            self._transport, httpx.AsyncBaseTransport
+        ):
+            return httpx.Client(transport=self._transport).post(url, headers=headers, json=payload)
+        client_kwargs: dict[str, Any] = {"timeout": self._settings.ai_run_timeout_seconds}
+        if isinstance(self._transport, httpx.AsyncBaseTransport):
+            client_kwargs["transport"] = self._transport
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            return await client.post(url, headers=headers, json=payload)
 
     async def next_step(
         self,
@@ -137,18 +157,17 @@ class OpenRouterAgentModelRunner:
 
         last_err = "No compliant ZDR endpoint succeeded."
         for model_id in candidates:
-            payload = {
+            payload: dict[str, Any] = {
                 "model": model_id,
                 "provider": provider_prefs,
                 "temperature": 0.0,
                 "messages": messages,
-                "tools": tools,
             }
+            if tools:
+                payload["tools"] = tools
+
             try:
-                async with httpx.AsyncClient(
-                    timeout=self._settings.ai_run_timeout_seconds
-                ) as client:
-                    res = await client.post(url, headers=headers, json=payload)
+                res = await self._post(url, headers, payload)
             except httpx.HTTPError as exc:
                 last_err = f"Network error on {model_id}: {type(exc).__name__}"
                 continue
@@ -157,21 +176,27 @@ class OpenRouterAgentModelRunner:
                 last_err = f"Model {model_id} returned HTTP {res.status_code}"
                 continue
 
-            body = res.json()
-            choice_msg = body["choices"][0]["message"]
-            raw_calls = choice_msg.get("tool_calls") or []
-            parsed_calls: list[dict[str, Any]] = []
-            for tc in raw_calls:
-                fn = tc.get("function") or {}
-                raw_args = fn.get("arguments") or "{}"
-                args_dict = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                parsed_calls.append(
-                    {
-                        "id": str(tc.get("id") or uuid.uuid4()),
-                        "name": str(fn.get("name") or ""),
-                        "arguments": args_dict,
-                    }
-                )
+            try:
+                body = res.json()
+                choice_msg = body["choices"][0]["message"]
+                raw_calls = choice_msg.get("tool_calls") or []
+                parsed_calls: list[dict[str, Any]] = []
+                for tc in raw_calls:
+                    fn = tc.get("function") or {}
+                    raw_args = fn.get("arguments") or "{}"
+                    args_dict = (
+                        json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                    )
+                    parsed_calls.append(
+                        {
+                            "id": str(tc.get("id") or uuid.uuid4()),
+                            "name": str(fn.get("name") or ""),
+                            "arguments": args_dict,
+                        }
+                    )
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
+                last_err = f"Malformed response from {model_id}: {type(exc).__name__}"
+                continue
 
             usage = body.get("usage") or {}
             return AgentTurnStep(
@@ -194,6 +219,39 @@ def _sse_frame(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+def _frame_tool_data(payload: dict[str, Any]) -> str:
+    safe_json = json.dumps(payload).replace("</tool_data>", "<\\/tool_data>")
+    return f"<tool_data>{safe_json}</tool_data>"
+
+
+async def prepare_agent_chat_conversation(
+    *,
+    session: AsyncSession,
+    profile: Profile,
+    settings: Settings,
+    user_message: str,
+    conversation_id: uuid.UUID | None,
+) -> Conversation:
+    """Pre-validate daily AI budget and conversation ownership before SSE stream."""
+    await check_and_record_daily_ai_budget(session, profile.id, settings, increment_request=True)
+    conv_repo = BaseRepository(session, profile.id, Conversation)
+    if conversation_id is not None:
+        conv = await conv_repo.get_by_id_or_raise(conversation_id)
+    else:
+        title = user_message.strip()[:80] or "Shopping Chat"
+        conv = await conv_repo.create(title=title)
+
+    session.add(
+        Message(
+            conversation_id=conv.id,
+            role="user",
+            content=user_message.strip(),
+        )
+    )
+    await session.commit()
+    return conv
+
+
 async def stream_agent_chat_sse(
     *,
     session: AsyncSession,
@@ -202,38 +260,31 @@ async def stream_agent_chat_sse(
     user_message: str,
     conversation_id: uuid.UUID | None,
     runner: AgentModelRunner | None = None,
+    telemetry: TelemetryRecorder | None = None,
+    prepared_conversation: Conversation | None = None,
 ) -> AsyncIterator[str]:
     """Execute bounded tool-calling agent loop and yield SSE frames."""
     started = time.perf_counter()
-    await check_and_record_daily_ai_budget(session, profile.id, settings, increment_request=True)
-
-    conv_repo = BaseRepository(session, profile.id, Conversation)
-    if conversation_id is not None:
-        conv = await conv_repo.get_by_id_or_raise(conversation_id)
-    else:
-        title = user_message.strip()[:80] or "Shopping Chat"
-        conv = await conv_repo.create(title=title)
-
-    # Persist user message
-    user_msg_row = Message(
-        conversation_id=conv.id,
-        role="user",
-        content=user_message.strip(),
+    conv = prepared_conversation or await prepare_agent_chat_conversation(
+        session=session,
+        profile=profile,
+        settings=settings,
+        user_message=user_message,
+        conversation_id=conversation_id,
     )
-    session.add(user_msg_row)
-    await session.commit()
 
-    # Build bounded conversation context (last 20 messages)
-    prior_msgs = list(
+    # Select the MOST RECENT 20 messages in chronological order
+    newest_desc = list(
         (
             await session.scalars(
                 select(Message)
                 .where(Message.conversation_id == conv.id)
-                .order_by(Message.created_at.asc())
+                .order_by(Message.created_at.desc(), Message.id.desc())
                 .limit(20)
             )
         ).all()
     )
+    prior_msgs = list(reversed(newest_desc))
 
     now = utcnow()
     system_prompt = SHOPPING_AGENT_SYSTEM_PROMPT_TEMPLATE.format(
@@ -256,102 +307,108 @@ async def stream_agent_chat_sse(
     total_out_tokens = 0
     last_model_used = settings.openrouter_model
     final_text = ""
+    outcome = "ok"
 
     yield _sse_frame("status", {"state": "thinking", "conversation_id": str(conv.id)})
 
     tool_ctx = AgentToolContext(session=session, profile=profile, now_utc=now)
 
-    for _step_idx in range(settings.ai_agent_max_steps):
-        step = await model_runner.next_step(messages=llm_messages, tools=all_tools)
-        total_in_tokens += step.input_tokens
-        total_out_tokens += step.output_tokens
-        last_model_used = step.model_used
+    try:
+        for _step_idx in range(settings.ai_agent_max_steps):
+            step = await model_runner.next_step(messages=llm_messages, tools=all_tools)
+            total_in_tokens += step.input_tokens
+            total_out_tokens += step.output_tokens
+            last_model_used = step.model_used
 
-        if not step.tool_calls:
-            final_text = step.assistant_text.strip()
-            break
+            if not step.tool_calls:
+                final_text = step.assistant_text.strip()
+                break
 
-        assistant_tc_msg = {
-            "role": "assistant",
-            "content": step.assistant_text or None,
-            "tool_calls": [
-                {
-                    "id": tc["id"],
-                    "type": "function",
-                    "function": {
-                        "name": tc["name"],
-                        "arguments": json.dumps(tc["arguments"]),
-                    },
-                }
-                for tc in step.tool_calls
-            ],
-        }
-        llm_messages.append(assistant_tc_msg)
-
-        paused_for_write = False
-        for tc in step.tool_calls:
-            t_name = tc["name"]
-            t_args = tc["arguments"]
-            recorded_tool_calls.append(tc)
-
-            yield _sse_frame("status", {"state": "calling_tool", "tool": t_name})
-
-            if t_name in ALLOWED_WRITE_TOOLS:
-                pending_action = await create_pending_agent_action(
-                    session,
-                    profile.id,
-                    conversation_id=conv.id,
-                    action_type=t_name,
-                    raw_arguments=t_args,
-                )
-                await session.commit()
-                proposal_summary = {
-                    "action_id": str(pending_action.id),
-                    "action_type": pending_action.action_type,
-                    "arguments": pending_action.arguments,
-                    "status": pending_action.status,
-                    "expires_at": pending_action.expires_at.isoformat(),
-                }
-                recorded_tool_results.append(proposal_summary)
-                yield _sse_frame("action_required", proposal_summary)
-
-                llm_messages.append(
+            assistant_tc_msg = {
+                "role": "assistant",
+                "content": step.assistant_text or None,
+                "tool_calls": [
                     {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": f"<tool_data>{json.dumps(proposal_summary)}</tool_data>",
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {
+                            "name": tc["name"],
+                            "arguments": json.dumps(tc["arguments"]),
+                        },
                     }
-                )
-                paused_for_write = True
-            else:
-                envelope = await asyncio.wait_for(
-                    execute_read_tool(tool_ctx, t_name, t_args),
-                    timeout=settings.ai_tool_timeout_seconds,
-                )
-                env_dict = envelope.model_dump(mode="json")
-                recorded_tool_results.append(env_dict)
-                for sid in envelope.source_record_ids:
-                    if sid not in collected_source_ids:
-                        collected_source_ids.append(sid)
+                    for tc in step.tool_calls
+                ],
+            }
+            llm_messages.append(assistant_tc_msg)
 
-                llm_messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": f"<tool_data>{json.dumps(env_dict)}</tool_data>",
+            paused_for_write = False
+            for tc in step.tool_calls:
+                t_name = tc["name"]
+                t_args = tc["arguments"]
+                recorded_tool_calls.append(tc)
+
+                yield _sse_frame("status", {"state": "calling_tool", "tool": t_name})
+
+                if t_name in ALLOWED_WRITE_TOOLS:
+                    pending_action = await create_pending_agent_action(
+                        session,
+                        profile.id,
+                        conversation_id=conv.id,
+                        action_type=t_name,
+                        raw_arguments=t_args,
+                    )
+                    await session.commit()
+                    proposal_summary = {
+                        "action_id": str(pending_action.id),
+                        "action_type": pending_action.action_type,
+                        "arguments": pending_action.arguments,
+                        "status": pending_action.status,
+                        "expires_at": pending_action.expires_at.isoformat(),
                     }
-                )
+                    recorded_tool_results.append(proposal_summary)
+                    yield _sse_frame("action_required", proposal_summary)
 
-        if paused_for_write:
-            # Allow one closing explanation step or default confirmation message
-            closing = await model_runner.next_step(messages=llm_messages, tools=[])
-            total_in_tokens += closing.input_tokens
-            total_out_tokens += closing.output_tokens
-            final_text = closing.assistant_text.strip() or (
-                "I prepared that action proposal. "
-                "Please review and approve the confirmation card below."
-            )
-            break
+                    llm_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": _frame_tool_data(proposal_summary),
+                        }
+                    )
+                    paused_for_write = True
+                    outcome = "action_proposed"
+                else:
+                    envelope = await asyncio.wait_for(
+                        execute_read_tool(tool_ctx, t_name, t_args),
+                        timeout=settings.ai_tool_timeout_seconds,
+                    )
+                    env_dict = envelope.model_dump(mode="json")
+                    recorded_tool_results.append(env_dict)
+                    for sid in envelope.source_record_ids:
+                        if sid not in collected_source_ids:
+                            collected_source_ids.append(sid)
+
+                    llm_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": _frame_tool_data(env_dict),
+                        }
+                    )
+
+            if paused_for_write:
+                closing = await model_runner.next_step(messages=llm_messages, tools=[])
+                total_in_tokens += closing.input_tokens
+                total_out_tokens += closing.output_tokens
+                final_text = closing.assistant_text.strip() or (
+                    "I prepared that action proposal. "
+                    "Please review and approve the confirmation card below."
+                )
+                break
+    except AppError as exc:
+        outcome = "error"
+        yield _sse_frame("error", {"code": exc.code, "message": exc.message})
+        return
 
     if not final_text:
         final_text = "I completed checking your shopping data."
@@ -364,6 +421,19 @@ async def stream_agent_chat_sse(
         tokens_used=total_in_tokens + total_out_tokens,
         increment_request=False,
     )
+
+    if telemetry is not None:
+        telemetry.record_ai_trace(
+            run_type="agent_chat",
+            model_name=last_model_used,
+            prompt_version=AGENT_PROMPT_VERSION,
+            tool_names=[tc["name"] for tc in recorded_tool_calls],
+            input_tokens=total_in_tokens,
+            output_tokens=total_out_tokens,
+            latency_ms=latency_ms,
+            outcome=outcome,
+            metadata={"conversation_id": str(conv.id)},
+        )
 
     assistant_row = Message(
         conversation_id=conv.id,

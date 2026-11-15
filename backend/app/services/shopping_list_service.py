@@ -171,8 +171,22 @@ async def update_shopping_list(
         sl.store_id = payload.store_id
     if payload.name is not None:
         sl.name = payload.name.strip()
-    if payload.currency is not None:
+    if payload.currency is not None and payload.currency != sl.currency:
         sl.currency = payload.currency
+        list_items = list(
+            (
+                await session.scalars(
+                    select(ShoppingListItem).where(ShoppingListItem.shopping_list_id == sl.id)
+                )
+            ).all()
+        )
+        for li in list_items:
+            if li.product_id is not None:
+                li.estimated_price = await _estimate_unit_price_from_history(
+                    session, user_id, li.product_id, sl.currency, sl.store_id
+                )
+            else:
+                li.estimated_price = None
     if payload.status is not None:
         sl.status = payload.status
     await session.commit()

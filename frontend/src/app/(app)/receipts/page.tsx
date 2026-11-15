@@ -151,10 +151,18 @@ export default function ReceiptsPage() {
         </button>
       </div>
 
-      {uploadMutation.error && (
+      {(uploadMutation.error ||
+        retryMutation.error ||
+        cancelMutation.error ||
+        deleteMutation.error) && (
         <ErrorBanner
-          title="Receipt upload failed"
-          error={uploadMutation.error}
+          title="Receipt action failed"
+          error={
+            uploadMutation.error ??
+            retryMutation.error ??
+            cancelMutation.error ??
+            deleteMutation.error
+          }
         />
       )}
 
@@ -203,8 +211,8 @@ export default function ReceiptsPage() {
                   const isSelected = rec.id === activeReceiptId;
                   const canCancel =
                     rec.status === "queued" || rec.status === "processing";
-                  const canRetry =
-                    rec.status === "failed" || rec.status === "cancelled";
+                  const canRetry = rec.status === "failed";
+                  const canDelete = rec.purchase_id === null;
 
                   return (
                     <tr
@@ -247,9 +255,9 @@ export default function ReceiptsPage() {
                           {canRetry && (
                             <button
                               type="button"
-                              onClick={() =>
-                                void retryMutation.mutateAsync(rec.id)
-                              }
+                              onClick={() => {
+                                retryMutation.mutate(rec.id);
+                              }}
                               className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
                             >
                               <RefreshCw className="h-3 w-3" />
@@ -259,27 +267,29 @@ export default function ReceiptsPage() {
                           {canCancel && (
                             <button
                               type="button"
-                              onClick={() =>
-                                void cancelMutation.mutateAsync(rec.id)
-                              }
+                              onClick={() => {
+                                cancelMutation.mutate(rec.id);
+                              }}
                               className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
                             >
                               <Ban className="h-3 w-3" />
                               Cancel
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (selectedId === rec.id) setSelectedId(null);
-                              void deleteMutation.mutateAsync(rec.id);
-                            }}
-                            aria-label={`Delete receipt ${rec.original_filename ?? rec.id}`}
-                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            Delete
-                          </button>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (selectedId === rec.id) setSelectedId(null);
+                                deleteMutation.mutate(rec.id);
+                              }}
+                              aria-label={`Delete receipt ${rec.original_filename ?? rec.id}`}
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

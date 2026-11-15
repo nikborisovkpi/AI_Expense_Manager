@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.agents.shopping_agent import AgentModelRunner, stream_agent_chat_sse
+from app.ai.agents.shopping_agent import (
+    AgentModelRunner,
+    prepare_agent_chat_conversation,
+    stream_agent_chat_sse,
+)
 from app.api.deps import get_app_settings, get_current_profile, get_current_user_id
 from app.core.config import Settings
+from app.core.telemetry import TelemetryRecorder
+from app.db.base import utcnow
 from app.db.session import get_db_session
-from app.models.agent import Conversation, Message
+from app.models.agent import AgentAction, Conversation, Message
 from app.models.profile import Profile
 from app.repositories.base import BaseRepository
 from app.schemas.agent import (
@@ -41,14 +48,24 @@ async def post_agent_chat(
     settings: Settings = Depends(get_app_settings),
 ) -> StreamingResponse:
     request.app.state.rate_limiter.check("agent_chat")
-    runner: AgentModelRunner | None = getattr(request.app.state, "agent_runner", None)
-    generator = stream_agent_chat_sse(
+    prepared_conv = await prepare_agent_chat_conversation(
         session=session,
         profile=profile,
         settings=settings,
         user_message=payload.message,
         conversation_id=payload.conversation_id,
+    )
+    runner: AgentModelRunner | None = getattr(request.app.state, "agent_runner", None)
+    telemetry: TelemetryRecorder | None = getattr(request.app.state, "telemetry", None)
+    generator = stream_agent_chat_sse(
+        session=session,
+        profile=profile,
+        settings=settings,
+        user_message=payload.message,
+        conversation_id=prepared_conv.id,
         runner=runner,
+        telemetry=telemetry,
+        prepared_conversation=prepared_conv,
     )
     return StreamingResponse(
         generator,
@@ -91,10 +108,47 @@ async def get_conversation(
             )
         ).all()
     )
+
+    # Hydrate live AgentAction statuses so persisted cards reflect executed/rejected/expired
+    actions_by_id = {
+        str(a.id): a
+        for a in (
+            await session.scalars(
+                select(AgentAction).where(
+                    AgentAction.user_id == user_id,
+                    AgentAction.conversation_id == conv.id,
+                )
+            )
+        ).all()
+    }
+    now = utcnow()
+    hydrated_messages: list[MessageResponse] = []
+    for m in msgs:
+        msg_resp = MessageResponse.model_validate(m)
+        if msg_resp.tool_results:
+            updated_results: list[Any] = []
+            for tr in msg_resp.tool_results:
+                if isinstance(tr, dict) and "action_id" in tr:
+                    act = actions_by_id.get(str(tr["action_id"]))
+                    if act is not None:
+                        exp = (
+                            act.expires_at
+                            if act.expires_at.tzinfo
+                            else act.expires_at.replace(tzinfo=now.tzinfo)
+                        )
+                        live_status = (
+                            "expired" if act.status == "pending" and exp <= now else act.status
+                        )
+                        updated_results.append({**tr, "status": live_status, "result": act.result})
+                        continue
+                updated_results.append(tr)
+            msg_resp.tool_results = updated_results
+        hydrated_messages.append(msg_resp)
+
     return ConversationDetailResponse(
         id=conv.id,
         title=conv.title,
-        messages=[MessageResponse.model_validate(m) for m in msgs],
+        messages=hydrated_messages,
         created_at=conv.created_at,
         updated_at=conv.updated_at,
     )

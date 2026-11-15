@@ -161,7 +161,16 @@ async def get_budgets_status(
     if not budgets:
         return []
 
-    categories_map = {c.id: c.name for c in (await session.scalars(select(Category))).all()}
+    categories_map = {
+        c.id: c.name
+        for c in (
+            await session.scalars(
+                select(Category).where(
+                    (Category.is_system.is_(True)) | (Category.user_id == profile.id)
+                )
+            )
+        ).all()
+    }
     stores_map = {
         s.id: s.display_name
         for s in (await session.scalars(select(Store).where(Store.user_id == profile.id))).all()
@@ -175,7 +184,7 @@ async def get_budgets_status(
             )
         else:
             win_start = b.start_date
-            win_end = b.end_date or ref_local
+            win_end = b.end_date or max(ref_local, b.start_date)
             start_utc, end_excl_utc = resolve_date_bounds_utc(win_start, win_end, tz_name)
 
         if b.category_id is not None:

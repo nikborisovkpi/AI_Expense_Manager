@@ -85,6 +85,8 @@ async def refresh_stale_dashboard_insights(
             profile = await session.scalar(select(Profile).where(Profile.id == row.user_id))
             if profile is None:
                 continue
+            if (profile.preferences or {}).get("auto_refresh_insights", True) is False:
+                continue
 
             curr = cast(SupportedCurrency, row.currency)
             summaries = await get_spending_summary(session, profile.id, currency=curr)

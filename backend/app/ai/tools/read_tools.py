@@ -34,11 +34,12 @@ from app.services.shopping_list_service import list_shopping_lists
 
 
 def sanitize_untrusted_text(value: str | None, *, max_len: int = 120) -> str | None:
-    """Strip control characters and bound untrusted receipt/product strings before agent context."""
+    """Strip control chars, escape angle brackets, and bound untrusted strings."""
     if value is None:
         return None
     cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()
-    return cleaned[:max_len]
+    escaped = cleaned.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return escaped[:max_len]
 
 
 class PeriodMetadata(BaseModel):

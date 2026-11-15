@@ -111,6 +111,8 @@ async def _resolve_item_snapshots(
 async def _recompute_purchase_item_allocations(
     session: AsyncSession,
     purchase: Purchase,
+    *,
+    preserve_line_totals: bool = True,
 ) -> list[PurchaseItem]:
     items = list(
         (
@@ -129,6 +131,7 @@ async def _recompute_purchase_item_allocations(
             quantity=i.quantity,
             unit_price=i.unit_price,
             discount_amount=i.discount_amount,
+            total_price=i.total_price if preserve_line_totals else None,
             standard_quantity=i.standard_quantity_snapshot,
         )
         for i in items
@@ -219,7 +222,16 @@ async def list_purchases(
     if currency is not None:
         stmt = stmt.where(Purchase.currency == currency)
     if q:
-        stmt = stmt.where(Purchase.title.ilike(f"%{q.strip()}%"))
+        pattern = f"%{q.strip()}%"
+        q_item_sub = select(PurchaseItem.purchase_id).where(
+            PurchaseItem.purchase_id == Purchase.id,
+            PurchaseItem.raw_name.ilike(pattern),
+        )
+        stmt = stmt.where(
+            Purchase.title.ilike(pattern)
+            | Purchase.description.ilike(pattern)
+            | q_item_sub.exists()
+        )
 
     if category_id is not None or product_id is not None:
         item_sub = select(PurchaseItem.purchase_id).where(PurchaseItem.purchase_id == Purchase.id)
@@ -358,6 +370,7 @@ async def update_purchase(
         purchase.rounding_adjustment = quantize_money(payload.rounding_adjustment)
     if payload.amount is not None:
         purchase.amount = quantize_money(payload.amount)
+    old_currency = purchase.currency
     if payload.currency is not None:
         purchase.currency = payload.currency
     if payload.purchase_date is not None:
@@ -366,6 +379,8 @@ async def update_purchase(
         purchase.description = payload.description
 
     await _recompute_purchase_item_allocations(session, purchase)
+    if old_currency != purchase.currency:
+        await mark_dashboard_insights_stale(session, user_id, old_currency)
     await mark_dashboard_insights_stale(session, user_id, purchase.currency)
     await session.commit()
     await session.refresh(purchase)
@@ -404,7 +419,12 @@ async def add_item_to_purchase(
         session, user_id, payload
     )
 
-    line_total = quantize_money(payload.quantity * payload.unit_price - payload.discount_amount)
+    gross_line = quantize_money(payload.quantity * payload.unit_price)
+    line_total = max(Decimal("0.00"), quantize_money(gross_line - payload.discount_amount))
+    purchase.subtotal = quantize_money(purchase.subtotal + gross_line)
+    purchase.amount = max(Decimal("0.00"), quantize_money(purchase.amount + line_total))
+    purchase.discounts_total = quantize_money(purchase.discounts_total + payload.discount_amount)
+
     item = PurchaseItem(
         purchase_id=purchase.id,
         product_id=prod.id if prod else None,
@@ -454,6 +474,9 @@ async def update_purchase_item(
 ) -> PurchaseItemResponse:
     item, purchase = await _get_owned_purchase_item(session, user_id, item_id)
     repo = BaseRepository(session, user_id, Purchase)
+    old_gross = quantize_money(item.quantity * item.unit_price)
+    old_total = item.total_price
+    old_disc = item.discount_amount
 
     if payload.product_id is not None:
         prod = cast(Product, await repo.verify_owned_reference(Product, payload.product_id))
@@ -476,7 +499,18 @@ async def update_purchase_item(
     if payload.discount_amount is not None:
         item.discount_amount = quantize_money(payload.discount_amount)
 
-    await _recompute_purchase_item_allocations(session, purchase)
+    new_gross = quantize_money(item.quantity * item.unit_price)
+    new_total = max(Decimal("0.00"), quantize_money(new_gross - item.discount_amount))
+    item.total_price = new_total
+    purchase.subtotal = max(
+        Decimal("0.00"), quantize_money(purchase.subtotal - old_gross + new_gross)
+    )
+    purchase.amount = max(Decimal("0.00"), quantize_money(purchase.amount - old_total + new_total))
+    purchase.discounts_total = max(
+        Decimal("0.00"), quantize_money(purchase.discounts_total - old_disc + item.discount_amount)
+    )
+
+    await _recompute_purchase_item_allocations(session, purchase, preserve_line_totals=True)
     await mark_dashboard_insights_stale(session, user_id, purchase.currency)
     await session.commit()
     await session.refresh(item)
@@ -489,8 +523,16 @@ async def delete_purchase_item(
     item_id: uuid.UUID,
 ) -> None:
     item, purchase = await _get_owned_purchase_item(session, user_id, item_id)
+    old_gross = quantize_money(item.quantity * item.unit_price)
+    old_total = item.total_price
+    old_disc = item.discount_amount
     await session.delete(item)
     await session.flush()
-    await _recompute_purchase_item_allocations(session, purchase)
+    purchase.subtotal = max(Decimal("0.00"), quantize_money(purchase.subtotal - old_gross))
+    purchase.amount = max(Decimal("0.00"), quantize_money(purchase.amount - old_total))
+    purchase.discounts_total = max(
+        Decimal("0.00"), quantize_money(purchase.discounts_total - old_disc)
+    )
+    await _recompute_purchase_item_allocations(session, purchase, preserve_line_totals=True)
     await mark_dashboard_insights_stale(session, user_id, purchase.currency)
     await session.commit()

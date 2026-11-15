@@ -36,8 +36,15 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(UTC)
 
 
-async def _load_macro_lookup(session: AsyncSession) -> dict[uuid.UUID, str]:
-    cats = (await session.scalars(select(Category))).all()
+async def _load_macro_lookup(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+) -> dict[uuid.UUID, str]:
+    cats = (
+        await session.scalars(
+            select(Category).where((Category.is_system.is_(True)) | (Category.user_id == user_id))
+        )
+    ).all()
     return {c.id: c.macro_group for c in cats}
 
 
@@ -61,7 +68,7 @@ async def get_spending_summary(
     currency: SupportedCurrency | None = None,
 ) -> list[CurrencySpendingSummary]:
     """Group spending strictly by currency; never sum different currencies together."""
-    macro_lookup = await _load_macro_lookup(session)
+    macro_lookup = await _load_macro_lookup(session, user_id)
 
     p_stmt = select(Purchase).where(Purchase.user_id == user_id)
     if date_from is not None:
@@ -141,7 +148,7 @@ async def get_category_analytics(
     date_to: datetime | None = None,
     macro_filter: MacroGroup | None = None,
 ) -> list[CategorySpendingRow]:
-    macro_lookup = await _load_macro_lookup(session)
+    macro_lookup = await _load_macro_lookup(session, user_id)
     stmt = (
         select(PurchaseItem, Purchase)
         .join(Purchase, Purchase.id == PurchaseItem.purchase_id)
@@ -280,7 +287,7 @@ async def get_monthly_trends(
             y -= 1
     month_keys.reverse()
 
-    macro_lookup = await _load_macro_lookup(session)
+    macro_lookup = await _load_macro_lookup(session, profile.id)
     purchases = list(
         (
             await session.scalars(

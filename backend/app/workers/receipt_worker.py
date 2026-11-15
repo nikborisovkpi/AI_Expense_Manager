@@ -10,6 +10,7 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai.client import check_and_record_daily_ai_budget
 from app.ai.receipt.extractor import (
     OpenRouterReceiptVisionExtractor,
     ReceiptVisionExtractor,
@@ -171,6 +172,12 @@ async def process_single_queued_receipt(
     resolved_extractor = extractor or OpenRouterReceiptVisionExtractor(settings)
 
     try:
+        async with session_factory() as budget_session:
+            await check_and_record_daily_ai_budget(
+                budget_session, user_id, settings, increment_request=True
+            )
+            await budget_session.commit()
+
         raw_bytes, _ = await storage.download(
             bucket=settings.supabase_receipts_bucket,
             path=storage_path,
