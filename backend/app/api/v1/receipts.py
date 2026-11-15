@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.receipt.schemas import EditableReceiptDraft
@@ -59,12 +59,14 @@ async def get_all_receipts(
     status_code=status.HTTP_201_CREATED,
 )
 async def post_receipt_upload(
+    request: Request,
     file: UploadFile = File(...),
     session: AsyncSession = Depends(get_db_session),
     user_id: uuid.UUID = Depends(get_current_user_id),
     storage: PrivateStorageService = Depends(get_storage),
     settings: Settings = Depends(get_app_settings),
 ) -> ReceiptSummaryResponse:
+    request.app.state.rate_limiter.check("receipt_upload")
     data = await file.read()
     return await upload_receipt(
         session=session,

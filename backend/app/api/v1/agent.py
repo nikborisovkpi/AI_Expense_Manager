@@ -40,6 +40,7 @@ async def post_agent_chat(
     profile: Profile = Depends(get_current_profile),
     settings: Settings = Depends(get_app_settings),
 ) -> StreamingResponse:
+    request.app.state.rate_limiter.check("agent_chat")
     runner: AgentModelRunner | None = getattr(request.app.state, "agent_runner", None)
     generator = stream_agent_chat_sse(
         session=session,

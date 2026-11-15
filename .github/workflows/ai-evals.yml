@@ -1,0 +1,43 @@
+name: AI Evals (OpenRouter ZDR)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "backend/app/ai/**"
+      - ".env.example"
+  push:
+    branches: [main]
+    paths:
+      - "backend/app/ai/**"
+
+jobs:
+  deterministic-benchmarks:
+    name: Deterministic Receipt (20+) & Agent (30+) Benchmarks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --dev
+      - run: uv run pytest tests/evals -m "not live_evals" -q --tb=short
+
+  live-openrouter-zdr-evals:
+    name: Live OpenRouter ZDR Smoke & Model Check
+    runs-on: ubuntu-latest
+    if: ${{ secrets.OPENROUTER_API_KEY != '' }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --dev
+      - env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_PROVIDER_ZDR: "true"
+          OPENROUTER_DATA_COLLECTION: "deny"
+          OPENROUTER_REQUIRE_PARAMETERS: "true"
+        run: uv run pytest -m live_evals -q --tb=short

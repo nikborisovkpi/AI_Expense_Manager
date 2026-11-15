@@ -15,6 +15,8 @@ from app.api.v1.router import api_v1_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.rate_limit import SlidingWindowRateLimiter
+from app.core.telemetry import TelemetryRecorder
 from app.db.seed import seed_reference_data
 from app.db.session import build_engine, build_session_factory
 from app.services.profile_service import bootstrap_local_profile
@@ -83,6 +85,8 @@ def create_app(
     application.state.session_factory = resolved_session_factory
     application.state.storage_service = resolved_storage
     application.state.agent_runner = agent_runner
+    application.state.rate_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60.0)
+    application.state.telemetry = TelemetryRecorder(resolved_settings)
 
     application.add_middleware(
         CORSMiddleware,
