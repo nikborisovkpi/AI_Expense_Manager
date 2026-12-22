@@ -41,6 +41,74 @@ def build_zdr_provider_preferences(settings: Settings) -> dict[str, Any]:
     }
 
 
+_STRICT_STRIP_KEYS = frozenset(
+    {
+        "$schema",
+        "title",
+        "default",
+        "minLength",
+        "maxLength",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minItems",
+        "maxItems",
+    }
+)
+
+_DISALLOWS_TEMPERATURE_PREFIXES = (
+    "anthropic/claude-sonnet-5",
+    "anthropic/claude-haiku-5",
+    "anthropic/claude-opus-5",
+    "anthropic/claude-opus-4.7",
+    "anthropic/claude-opus-4.8",
+    "anthropic/claude-opus-4-7",
+    "anthropic/claude-opus-4-8",
+    "anthropic/claude-fable-5",
+    "anthropic/claude-mythos-5",
+    "openai/o1",
+    "openai/o3",
+    "openai/o4",
+)
+
+
+def _supports_temperature(model_id: str) -> bool:
+    normalized = model_id.strip().lower().removeprefix("~")
+    return not normalized.startswith(_DISALLOWS_TEMPERATURE_PREFIXES)
+
+
+def build_strict_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Pydantic JSON schema so both OpenAI and Anthropic strict modes accept it."""
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+
+        cleaned = {k: _walk(v) for k, v in node.items() if k not in _STRICT_STRIP_KEYS}
+
+        # Collapse Pydantic Decimal union (number | string) to plain number for strict grammars
+        any_of = cleaned.get("anyOf")
+        if isinstance(any_of, list) and len(any_of) == 2:
+            branch_types = {b.get("type") for b in any_of if isinstance(b, dict) and len(b) == 1}
+            if branch_types == {"number", "string"}:
+                cleaned.pop("anyOf")
+                cleaned["type"] = "number"
+
+        if cleaned.get("type") == "object":
+            props = cleaned.setdefault("properties", {})
+            cleaned["additionalProperties"] = False
+            cleaned["required"] = list(props.keys())
+
+        return cleaned
+
+    result: dict[str, Any] = _walk(schema)
+    return result
+
+
 async def check_and_record_daily_ai_budget(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -157,7 +225,7 @@ class OpenRouterZDRClient:
         else:
             user_content = user_prompt
 
-        json_schema = response_model.model_json_schema()
+        json_schema = build_strict_json_schema(response_model.model_json_schema())
         last_error_reason = "No compliant ZDR endpoint succeeded."
 
         for model_id in candidates:
@@ -165,7 +233,6 @@ class OpenRouterZDRClient:
             payload: dict[str, Any] = {
                 "model": model_id,
                 "provider": provider_prefs,
-                "temperature": 0.0,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_content},
@@ -179,6 +246,8 @@ class OpenRouterZDRClient:
                     },
                 },
             }
+            if _supports_temperature(model_id):
+                payload["temperature"] = 0.0
 
             try:
                 res = await self._post_completion(payload)
