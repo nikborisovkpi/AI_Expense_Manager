@@ -7,6 +7,8 @@ import {
   type LucideIcon,
   Menu,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   PiggyBank,
   Scale,
   ScanLine,
@@ -17,8 +19,46 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
+
+export const SIDEBAR_STORAGE_KEY = "ai-expense-manager:sidebar-collapsed";
+const SIDEBAR_CHANGE_EVENT = "ai-expense-manager:sidebar-change";
+
+let fallbackCollapsed: boolean | null = null;
+
+function subscribeSidebarCollapsed(callback: () => void) {
+  window.addEventListener("storage", callback);
+  window.addEventListener(SIDEBAR_CHANGE_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(SIDEBAR_CHANGE_EVENT, callback);
+  };
+}
+
+function getSidebarCollapsedSnapshot(): boolean {
+  try {
+    const stored = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (stored !== null) return stored === "true";
+  } catch {
+    // Fall back to in-memory state when storage is unavailable
+  }
+  return fallbackCollapsed ?? false;
+}
+
+function getSidebarCollapsedServerSnapshot(): boolean {
+  return false;
+}
+
+function setSidebarCollapsed(next: boolean): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+    fallbackCollapsed = null;
+  } catch {
+    fallbackCollapsed = next;
+  }
+  window.dispatchEvent(new Event(SIDEBAR_CHANGE_EVENT));
+}
 
 export interface NavItem {
   label: string;
@@ -41,6 +81,13 @@ export const MAIN_NAV_ITEMS: readonly NavItem[] = [
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const collapsed = useSyncExternalStore(
+    subscribeSidebarCollapsed,
+    getSidebarCollapsedSnapshot,
+    getSidebarCollapsedServerSnapshot,
+  );
+
+  const toggleCollapsed = () => setSidebarCollapsed(!collapsed);
 
   return (
     <div className="flex min-h-screen bg-slate-50">
@@ -55,22 +102,45 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Sidebar */}
       <aside
+        data-collapsed={collapsed ? "true" : "false"}
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform duration-200 lg:static lg:translate-x-0",
+          "fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white transition-[width,transform] duration-200 lg:static lg:translate-x-0",
+          collapsed && "lg:w-16",
           mobileOpen ? "translate-x-0" : "-translate-x-full",
         )}
       >
-        <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5">
+        <div
+          className={cn(
+            "flex h-16 items-center justify-between border-b border-slate-200 px-5",
+            collapsed && "lg:justify-center lg:px-0",
+          )}
+        >
           <Link
             href="/dashboard"
-            className="flex items-center gap-2.5 font-semibold text-slate-900"
+            className="flex min-w-0 items-center gap-2.5 font-semibold text-slate-900"
             onClick={() => setMobileOpen(false)}
+            title={collapsed ? "AI Expense Manager" : undefined}
+            aria-label={collapsed ? "AI Expense Manager" : undefined}
           >
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
               <Wallet className="h-4 w-4" />
             </span>
-            <span>AI Expense Manager</span>
+            <span className={cn("truncate", collapsed && "lg:hidden")}>
+              AI Expense Manager
+            </span>
           </Link>
+          {!collapsed && (
+            <button
+              type="button"
+              className="hidden rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:inline-flex"
+              onClick={toggleCollapsed}
+              aria-label="Collapse sidebar"
+              aria-expanded={true}
+              title="Collapse sidebar"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden"
@@ -82,6 +152,18 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto p-3" aria-label="Main navigation">
+          {collapsed && (
+            <button
+              type="button"
+              className="hidden w-full items-center justify-center rounded-lg px-2 py-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 lg:flex"
+              onClick={toggleCollapsed}
+              aria-label="Expand sidebar"
+              aria-expanded={false}
+              title="Expand sidebar"
+            >
+              <PanelLeftOpen className="h-4 w-4 shrink-0" />
+            </button>
+          )}
           {MAIN_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive =
@@ -92,8 +174,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                 key={item.href}
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
+                title={collapsed ? item.label : undefined}
+                aria-label={collapsed ? item.label : undefined}
                 className={cn(
                   "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
+                  collapsed && "lg:justify-center lg:px-2",
                   isActive
                     ? "bg-emerald-50 text-emerald-700"
                     : "text-slate-600 hover:bg-slate-100 hover:text-slate-900",
@@ -105,13 +190,20 @@ export function AppShell({ children }: { children: ReactNode }) {
                     isActive ? "text-emerald-600" : "text-slate-400",
                   )}
                 />
-                <span>{item.label}</span>
+                <span className={cn("truncate", collapsed && "lg:hidden")}>
+                  {item.label}
+                </span>
               </Link>
             );
           })}
         </nav>
 
-        <div className="border-t border-slate-200 p-4 text-xs text-slate-500">
+        <div
+          className={cn(
+            "border-t border-slate-200 p-4 text-xs text-slate-500",
+            collapsed && "lg:hidden",
+          )}
+        >
           Local single-user workspace · Strict ZDR
         </div>
       </aside>
