@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from datetime import timedelta
 
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.client import check_and_record_daily_ai_budget
 from app.ai.receipt.extractor import (
+    RECEIPT_PROMPT_VERSION,
     OpenRouterReceiptVisionExtractor,
     ReceiptVisionExtractor,
 )
@@ -23,6 +25,7 @@ from app.ai.receipt.validator import (
     normalize_receipt_label,
 )
 from app.core.config import Settings
+from app.core.telemetry import TelemetryRecorder
 from app.db.base import utcnow
 from app.models.category import Category
 from app.models.product import ProductAlias
@@ -160,6 +163,7 @@ async def process_single_queued_receipt(
     storage: PrivateStorageService,
     settings: Settings,
     extractor: ReceiptVisionExtractor | None = None,
+    telemetry: TelemetryRecorder | None = None,
 ) -> bool:
     claimed = await _claim_next_queued_receipt(
         session_factory,
@@ -170,6 +174,7 @@ async def process_single_queued_receipt(
 
     receipt_id, user_id, storage_path, file_type = claimed
     resolved_extractor = extractor or OpenRouterReceiptVisionExtractor(settings)
+    ai_started: float | None = None
 
     try:
         async with session_factory() as budget_session:
@@ -187,12 +192,29 @@ async def process_single_queued_receipt(
         else:
             images = [raw_bytes]
 
+        ai_started = time.perf_counter()
         (
             extracted_payload,
             raw_response,
             model_used,
             prompt_ver,
         ) = await resolved_extractor.extract_receipt(images)
+        ai_latency_ms = int((time.perf_counter() - ai_started) * 1000)
+        usage = raw_response.get("usage") if isinstance(raw_response, dict) else None
+        in_tokens = int(usage.get("prompt_tokens") or 0) if isinstance(usage, dict) else 0
+        out_tokens = int(usage.get("completion_tokens") or 0) if isinstance(usage, dict) else 0
+        if telemetry is not None:
+            telemetry.record_ai_trace(
+                run_type="receipt_extraction",
+                model_name=model_used,
+                prompt_version=prompt_ver,
+                tool_names=[],
+                input_tokens=in_tokens,
+                output_tokens=out_tokens,
+                latency_ms=ai_latency_ms,
+                outcome="ok",
+                metadata={"receipt_id": str(receipt_id), "page_count": len(images)},
+            )
         draft, warnings = normalize_and_validate_extraction(extracted_payload)
 
         async with session_factory() as session:
@@ -246,6 +268,18 @@ async def process_single_queued_receipt(
 
     except Exception as exc:
         logger.warning("Receipt job %s failed: %s", receipt_id, type(exc).__name__)
+        if telemetry is not None and ai_started is not None:
+            telemetry.record_ai_trace(
+                run_type="receipt_extraction",
+                model_name=settings.openrouter_vision_model,
+                prompt_version=RECEIPT_PROMPT_VERSION,
+                tool_names=[],
+                input_tokens=0,
+                output_tokens=0,
+                latency_ms=int((time.perf_counter() - ai_started) * 1000),
+                outcome="error",
+                metadata={"receipt_id": str(receipt_id), "error_code": type(exc).__name__},
+            )
         async with session_factory() as session:
             rec = await session.scalar(select(Receipt).where(Receipt.id == receipt_id))
             if rec is not None and rec.status != "cancelled":
@@ -266,6 +300,7 @@ async def run_background_worker_loop(
     storage: PrivateStorageService,
     settings: Settings,
     stop_event: asyncio.Event,
+    telemetry: TelemetryRecorder | None = None,
 ) -> None:
     """Background asyncio worker loop inside the FastAPI web process."""
     last_watchdog = 0.0
@@ -286,6 +321,7 @@ async def run_background_worker_loop(
                 session_factory=session_factory,
                 storage=storage,
                 settings=settings,
+                telemetry=telemetry,
             )
         except Exception:
             logger.exception("Receipt worker poll iteration failed")

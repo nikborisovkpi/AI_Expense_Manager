@@ -407,6 +407,19 @@ async def stream_agent_chat_sse(
                 break
     except AppError as exc:
         outcome = "error"
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        if telemetry is not None:
+            telemetry.record_ai_trace(
+                run_type="agent_chat",
+                model_name=last_model_used,
+                prompt_version=AGENT_PROMPT_VERSION,
+                tool_names=[tc["name"] for tc in recorded_tool_calls],
+                input_tokens=total_in_tokens,
+                output_tokens=total_out_tokens,
+                latency_ms=latency_ms,
+                outcome=outcome,
+                metadata={"conversation_id": str(conv.id), "error_code": exc.code},
+            )
         yield _sse_frame("error", {"code": exc.code, "message": exc.message})
         return
 

@@ -61,6 +61,7 @@ def create_app(
                     storage=resolved_storage,
                     settings=resolved_settings,
                     stop_event=stop_event,
+                    telemetry=getattr(_app.state, "telemetry", None),
                 )
             )
         try:
@@ -71,6 +72,9 @@ def create_app(
                 worker_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await worker_task
+            telemetry_recorder: TelemetryRecorder | None = getattr(_app.state, "telemetry", None)
+            if telemetry_recorder is not None:
+                telemetry_recorder.shutdown()
             if owns_engine and engine is not None:
                 await engine.dispose()
 
