@@ -109,25 +109,42 @@ async def update_budget(
 ) -> Budget:
     repo = BaseRepository(session, user_id, Budget)
     budget = await repo.get_by_id_or_raise(budget_id)
+    fields = payload.model_fields_set
 
-    if payload.category_id is not None:
-        await get_visible_category_or_raise(session, user_id, payload.category_id)
-        budget.category_id = payload.category_id
-    if payload.store_id is not None:
-        await repo.verify_owned_reference(Store, payload.store_id)
-        budget.store_id = payload.store_id
-    if payload.name is not None:
-        budget.name = payload.name.strip() or None
-    if payload.amount is not None:
+    if "category_id" in fields:
+        if payload.category_id is None:
+            budget.category_id = None
+        else:
+            await get_visible_category_or_raise(session, user_id, payload.category_id)
+            budget.category_id = payload.category_id
+    if "store_id" in fields:
+        if payload.store_id is None:
+            budget.store_id = None
+        else:
+            await repo.verify_owned_reference(Store, payload.store_id)
+            budget.store_id = payload.store_id
+    if "name" in fields:
+        budget.name = payload.name.strip() or None if payload.name is not None else None
+    if "amount" in fields:
+        if payload.amount is None:
+            raise ValidationDomainError("Budget amount cannot be null")
         budget.amount = quantize_money(payload.amount)
-    if payload.currency is not None:
+    if "currency" in fields:
+        if payload.currency is None:
+            raise ValidationDomainError("Budget currency cannot be null")
         budget.currency = payload.currency
-    if payload.period is not None:
+    if "period" in fields:
+        if payload.period is None:
+            raise ValidationDomainError("Budget period cannot be null")
         budget.period = payload.period
-    if payload.start_date is not None:
+    if "start_date" in fields:
+        if payload.start_date is None:
+            raise ValidationDomainError("Budget start_date cannot be null")
         budget.start_date = payload.start_date
-    if payload.end_date is not None:
+    if "end_date" in fields:
         budget.end_date = payload.end_date
+    elif "period" in fields and budget.period == "monthly":
+        budget.end_date = None
 
     if budget.end_date is not None and budget.end_date < budget.start_date:
         raise ValidationDomainError("Budget end_date cannot precede start_date")

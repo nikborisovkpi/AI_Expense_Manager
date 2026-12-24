@@ -1,7 +1,7 @@
 "use client";
 
-import { AlertTriangle, Info, PiggyBank, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangle, Info, Pencil, PiggyBank, Plus, Trash2, X } from "lucide-react";
+import { useRef, useState } from "react";
 import { CurrencySelector } from "@/components/ui/currency-selector";
 import {
   EmptyState,
@@ -17,13 +17,16 @@ import {
   useCreateBudget,
   useDeleteBudget,
   useStores,
+  useUpdateBudget,
 } from "@/hooks/api";
 import { formatCurrency, toNumber } from "@/lib/formatters";
-import type { BudgetPeriod } from "@/types/api";
+import type { Budget, BudgetPeriod } from "@/types/api";
 
 export default function BudgetsPage() {
   const { currency, preferredCurrency, setCurrency } = useActiveCurrency();
+  const formRef = useRef<HTMLFormElement>(null);
 
+  const [editingBudget, setEditingBudget] = useState<Budget | null>(null);
   const [scope, setScope] = useState<"overall" | "category" | "store">(
     "overall",
   );
@@ -43,30 +46,92 @@ export default function BudgetsPage() {
   const storesQuery = useStores();
 
   const createMutation = useCreateBudget();
+  const updateMutation = useUpdateBudget();
   const deleteMutation = useDeleteBudget();
+
+  const isEditing = editingBudget !== null;
+  const formCurrency = editingBudget ? editingBudget.currency : currency;
+  const isSubmitting = isEditing
+    ? updateMutation.isPending
+    : createMutation.isPending;
 
   // Filter strictly to active currency so currencies are never mixed
   const statusRows = (statusQuery.data ?? []).filter(
     (b) => b.currency === currency,
   );
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const resetForm = () => {
+    setEditingBudget(null);
+    setScope("overall");
+    setName("");
+    setCategoryId("");
+    setStoreId("");
+    setAmount("");
+    setPeriod("monthly");
+    setStartDate(new Date().toISOString().slice(0, 10));
+    setEndDate("");
+    createMutation.reset();
+    updateMutation.reset();
+  };
+
+  const startEdit = (budget: Budget) => {
+    createMutation.reset();
+    updateMutation.reset();
+    setEditingBudget(budget);
+    setScope(
+      budget.category_id
+        ? "category"
+        : budget.store_id
+          ? "store"
+          : "overall",
+    );
+    setCategoryId(budget.category_id ?? "");
+    setStoreId(budget.store_id ?? "");
+    setName(budget.name ?? "");
+    setAmount(toNumber(budget.amount).toFixed(2));
+    setPeriod(budget.period);
+    setStartDate(budget.start_date);
+    setEndDate(budget.end_date ?? "");
+    formRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!amount || Number(amount) <= 0) return;
 
-    await createMutation.mutateAsync({
+    const sharedPayload = {
       name: name.trim() || null,
       category_id: scope === "category" ? categoryId || null : null,
       store_id: scope === "store" ? storeId || null : null,
       amount: Number(amount).toFixed(2),
-      currency,
       period,
       start_date: startDate,
       end_date: period === "custom" && endDate ? endDate : null,
+    };
+
+    if (editingBudget) {
+      await updateMutation.mutateAsync({
+        id: editingBudget.id,
+        payload: sharedPayload,
+      });
+      resetForm();
+      return;
+    }
+
+    await createMutation.mutateAsync({
+      ...sharedPayload,
+      currency,
     });
 
     setName("");
     setAmount("");
+  };
+
+  const handleDelete = async (budgetId: string) => {
+    await deleteMutation.mutateAsync(budgetId);
+    if (editingBudget?.id === budgetId) {
+      resetForm();
+    }
   };
 
   return (
@@ -99,35 +164,76 @@ export default function BudgetsPage() {
         </p>
       </div>
 
-      {/* Create Budget Form */}
+      {/* Create / Edit Budget Form */}
       <form
-        onSubmit={(e) => void handleCreate(e)}
-        className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+        ref={formRef}
+        onSubmit={(e) => void handleSubmit(e)}
+        className={`space-y-4 rounded-xl border bg-white p-5 shadow-xs ${
+          isEditing
+            ? "border-emerald-300 ring-1 ring-emerald-200"
+            : "border-slate-200"
+        }`}
       >
-        <div className="flex items-center gap-2">
-          <PiggyBank className="h-4 w-4 text-emerald-600" />
-          <h2 className="text-sm font-semibold text-slate-900">
-            Create {currency} Budget
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <PiggyBank className="h-4 w-4 text-emerald-600" />
+            <h2 className="text-sm font-semibold text-slate-900">
+              {isEditing
+                ? `Edit ${formCurrency} Budget`
+                : `Create ${formCurrency} Budget`}
+            </h2>
+            {isEditing && (
+              <StatusBadge variant="neutral">
+                Currency locked: {formCurrency}
+              </StatusBadge>
+            )}
+          </div>
+          {isEditing && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            >
+              <X className="h-3.5 w-3.5" />
+              Cancel
+            </button>
+          )}
         </div>
 
-        {createMutation.error && (
-          <ErrorBanner
-            title="Could not create budget"
-            error={createMutation.error}
-          />
-        )}
+        {isEditing
+          ? updateMutation.error && (
+              <ErrorBanner
+                title="Could not update budget"
+                error={updateMutation.error}
+              />
+            )
+          : createMutation.error && (
+              <ErrorBanner
+                title="Could not create budget"
+                error={createMutation.error}
+              />
+            )}
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="budget-scope"
+              className="block text-xs font-medium text-slate-700"
+            >
               Scope
             </label>
             <select
+              id="budget-scope"
               value={scope}
-              onChange={(e) =>
-                setScope(e.target.value as "overall" | "category" | "store")
-              }
+              onChange={(e) => {
+                const nextScope = e.target.value as
+                  | "overall"
+                  | "category"
+                  | "store";
+                setScope(nextScope);
+                if (nextScope !== "category") setCategoryId("");
+                if (nextScope !== "store") setStoreId("");
+              }}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
             >
               <option value="overall">Overall Budget</option>
@@ -138,10 +244,14 @@ export default function BudgetsPage() {
 
           {scope === "category" && (
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label
+                htmlFor="budget-category"
+                className="block text-xs font-medium text-slate-700"
+              >
                 Category *
               </label>
               <select
+                id="budget-category"
                 required
                 value={categoryId}
                 onChange={(e) => setCategoryId(e.target.value)}
@@ -159,10 +269,14 @@ export default function BudgetsPage() {
 
           {scope === "store" && (
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label
+                htmlFor="budget-store"
+                className="block text-xs font-medium text-slate-700"
+              >
                 Store *
               </label>
               <select
+                id="budget-store"
                 required
                 value={storeId}
                 onChange={(e) => setStoreId(e.target.value)}
@@ -179,10 +293,14 @@ export default function BudgetsPage() {
           )}
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="budget-name"
+              className="block text-xs font-medium text-slate-700"
+            >
               Custom Label
             </label>
             <input
+              id="budget-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -192,10 +310,14 @@ export default function BudgetsPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
-              Limit Amount ({currency}) *
+            <label
+              htmlFor="budget-amount"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Limit Amount ({formCurrency}) *
             </label>
             <input
+              id="budget-amount"
               type="number"
               required
               min="0.01"
@@ -208,12 +330,20 @@ export default function BudgetsPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="budget-period"
+              className="block text-xs font-medium text-slate-700"
+            >
               Period
             </label>
             <select
+              id="budget-period"
               value={period}
-              onChange={(e) => setPeriod(e.target.value as BudgetPeriod)}
+              onChange={(e) => {
+                const nextPeriod = e.target.value as BudgetPeriod;
+                setPeriod(nextPeriod);
+                if (nextPeriod === "monthly") setEndDate("");
+              }}
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
             >
               <option value="monthly">Monthly</option>
@@ -222,10 +352,14 @@ export default function BudgetsPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label
+              htmlFor="budget-start-date"
+              className="block text-xs font-medium text-slate-700"
+            >
               Start Date *
             </label>
             <input
+              id="budget-start-date"
               type="date"
               required
               value={startDate}
@@ -236,10 +370,14 @@ export default function BudgetsPage() {
 
           {period === "custom" && (
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label
+                htmlFor="budget-end-date"
+                className="block text-xs font-medium text-slate-700"
+              >
                 End Date *
               </label>
               <input
+                id="budget-end-date"
                 type="date"
                 required
                 value={endDate}
@@ -250,14 +388,32 @@ export default function BudgetsPage() {
           )}
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          {isEditing && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+          )}
           <button
             type="submit"
-            disabled={createMutation.isPending}
+            disabled={isSubmitting}
             className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
           >
-            <Plus className="h-4 w-4" />
-            {createMutation.isPending ? "Creating..." : "Add Budget"}
+            {isEditing ? (
+              <>
+                <Pencil className="h-3.5 w-3.5" />
+                {isSubmitting ? "Saving..." : "Save Changes"}
+              </>
+            ) : (
+              <>
+                <Plus className="h-4 w-4" />
+                {isSubmitting ? "Creating..." : "Add Budget"}
+              </>
+            )}
           </button>
         </div>
       </form>
@@ -289,10 +445,19 @@ export default function BudgetsPage() {
                 ? `Store: ${b.store_display_name}`
                 : "Overall Spending";
 
+            const rawBudget = (budgetsQuery.data ?? []).find(
+              (item) => item.id === b.budget_id,
+            );
+            const isCardEditing = editingBudget?.id === b.budget_id;
+
             return (
               <div
                 key={b.budget_id}
-                className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+                className={`rounded-xl border bg-white p-5 shadow-xs ${
+                  isCardEditing
+                    ? "border-emerald-300 ring-1 ring-emerald-200"
+                    : "border-slate-200"
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -327,9 +492,17 @@ export default function BudgetsPage() {
 
                     <button
                       type="button"
-                      onClick={() =>
-                        void deleteMutation.mutateAsync(b.budget_id)
-                      }
+                      disabled={!rawBudget}
+                      onClick={() => rawBudget && startEdit(rawBudget)}
+                      aria-label={`Edit budget ${b.name || scopeLabel}`}
+                      className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(b.budget_id)}
                       aria-label={`Delete budget ${b.name || scopeLabel}`}
                       className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"
                     >

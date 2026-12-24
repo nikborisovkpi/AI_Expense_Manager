@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -246,3 +247,130 @@ async def test_timezone_budgets_currency_isolation_analytics_and_cached_insights
         assert ins_body["status"] == "ready"
         assert len(ins_body["source_purchase_ids"]) == 2
         assert "highlights" in ins_body["content"]
+
+
+async def test_budget_patch_partial_updates_null_clearing_and_validation(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    settings = Settings(_env_file=None, ENVIRONMENT="test")
+    app = create_app(settings=settings, session_factory=session_factory)
+
+    async with session_factory() as session:
+        await seed_reference_data(session)
+    await bootstrap_local_profile(session_factory)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        tree = (await client.get("/api/v1/categories/tree")).json()
+        food_root = next(r for r in tree if r["slug"] == "food-and-beverages")
+        chains = (await client.get("/api/v1/store-chains")).json()
+        lidl_chain = next(c for c in chains if c["slug"] == "lidl")
+        store_res = await client.post(
+            "/api/v1/stores",
+            json={"store_chain_id": lidl_chain["id"], "display_name": "Lidl Central"},
+        )
+        assert store_res.status_code == 201
+        store = store_res.json()
+
+        # Record a 40.00 RON purchase in Food at Lidl Central
+        purchase_res = await client.post(
+            "/api/v1/purchases",
+            json={
+                "store_id": store["id"],
+                "title": "Bakery Run",
+                "purchase_date": "2026-11-10T12:00:00Z",
+                "currency": "RON",
+                "subtotal": "40.00",
+                "amount": "40.00",
+                "items": [
+                    {
+                        "category_id": food_root["id"],
+                        "raw_name": "BREAD",
+                        "quantity": "1",
+                        "unit": "piece",
+                        "unit_price": "40.00",
+                    }
+                ],
+            },
+        )
+        assert purchase_res.status_code == 201
+
+        create_res = await client.post(
+            "/api/v1/budgets",
+            json={
+                "name": "Initial Food",
+                "category_id": food_root["id"],
+                "amount": "50.00",
+                "currency": "RON",
+                "period": "custom",
+                "start_date": "2026-11-01",
+                "end_date": "2026-11-15",
+            },
+        )
+        assert create_res.status_code == 201
+        budget_id = create_res.json()["id"]
+
+        # 1. Update amount & name -> utilization drops from 80% (alert) to 40% (on track)
+        upd_res = await client.patch(
+            f"/api/v1/budgets/{budget_id}",
+            json={"name": "Updated Food", "amount": "100.00"},
+        )
+        assert upd_res.status_code == 200
+        assert upd_res.json()["name"] == "Updated Food"
+        assert Decimal(upd_res.json()["amount"]) == Decimal("100.00")
+
+        st = (await client.get("/api/v1/budgets/status?reference_date=2026-11-10")).json()[0]
+        assert Decimal(st["limit_amount"]) == Decimal("100.00")
+        assert Decimal(st["remaining"]) == Decimal("60.00")
+        assert st["is_alert"] is False
+        assert st["is_exceeded"] is False
+
+        # 2. Switch scope: category -> store and clear name with explicit null
+        to_store = await client.patch(
+            f"/api/v1/budgets/{budget_id}",
+            json={"name": None, "category_id": None, "store_id": store["id"]},
+        )
+        assert to_store.status_code == 200
+        assert to_store.json()["name"] is None
+        assert to_store.json()["category_id"] is None
+        assert to_store.json()["store_id"] == store["id"]
+
+        # 3. Switch scope: store -> overall (clearing store_id)
+        to_overall = await client.patch(
+            f"/api/v1/budgets/{budget_id}",
+            json={"store_id": None},
+        )
+        assert to_overall.status_code == 200
+        assert to_overall.json()["category_id"] is None
+        assert to_overall.json()["store_id"] is None
+
+        # 4. Switch period: custom -> monthly and move start_date past old end_date
+        to_monthly = await client.patch(
+            f"/api/v1/budgets/{budget_id}",
+            json={"period": "monthly", "start_date": "2026-11-20"},
+        )
+        assert to_monthly.status_code == 200
+        assert to_monthly.json()["period"] == "monthly"
+        assert to_monthly.json()["end_date"] is None
+        assert to_monthly.json()["start_date"] == "2026-11-20"
+
+        # 5. Validation errors: end_date < start_date and explicit nulls on non-nullable fields
+        bad_dates = await client.patch(
+            f"/api/v1/budgets/{budget_id}",
+            json={"period": "custom", "end_date": "2026-11-01"},
+        )
+        assert bad_dates.status_code == 422
+
+        for field in ("amount", "currency", "period", "start_date"):
+            bad_null = await client.patch(
+                f"/api/v1/budgets/{budget_id}",
+                json={field: None},
+            )
+            assert bad_null.status_code == 422, f"Expected 422 for {field}=None"
+
+        # 6. Nonexistent budget returns 404
+        missing = await client.patch(
+            f"/api/v1/budgets/{uuid.uuid4()}",
+            json={"name": "Nope"},
+        )
+        assert missing.status_code == 404
