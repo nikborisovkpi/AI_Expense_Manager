@@ -24,6 +24,19 @@ describe("AppShell collapsible sidebar", () => {
 
     const aside = screen.getByRole("complementary");
     expect(aside).toHaveAttribute("data-collapsed", "false");
+    expect(aside).toHaveClass("w-72");
+
+    const brandLabel = screen.getByRole("link", { name: "AI Expense Manager" }).querySelector("span:last-child");
+    expect(brandLabel).not.toBeNull();
+    expect(brandLabel).not.toHaveClass("truncate", "lg:hidden");
+    expect(brandLabel).toHaveClass("whitespace-nowrap");
+
+    for (const item of MAIN_NAV_ITEMS) {
+      const label = screen.getByRole("link", { name: item.label }).querySelector("span");
+      expect(label).not.toBeNull();
+      expect(label).not.toHaveClass("truncate", "lg:hidden");
+      expect(label).toHaveClass("whitespace-nowrap");
+    }
 
     const collapseBtn = screen.getByRole("button", { name: "Collapse sidebar" });
     expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
@@ -35,6 +48,11 @@ describe("AppShell collapsible sidebar", () => {
 
     const expandBtn = screen.getByRole("button", { name: "Expand sidebar" });
     expect(expandBtn).toHaveAttribute("aria-expanded", "false");
+    expect(expandBtn.tagName).toBe("BUTTON");
+    expect(expandBtn.closest("nav")).toBeNull();
+    expect(screen.getByRole("link", { name: "AI Expense Manager" })).toHaveClass(
+      "lg:hidden",
+    );
 
     for (const item of MAIN_NAV_ITEMS) {
       const link = screen.getByRole("link", { name: item.label });

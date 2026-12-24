@@ -104,35 +104,57 @@ export function AppShell({ children }: { children: ReactNode }) {
       <aside
         data-collapsed={collapsed ? "true" : "false"}
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white transition-[width,transform] duration-200 lg:static lg:translate-x-0",
+          "fixed inset-y-0 left-0 z-40 flex w-72 max-w-[calc(100vw-2rem)] shrink-0 flex-col overflow-hidden border-r border-slate-200 bg-white transition-[width,transform] duration-200 lg:static lg:max-w-none lg:translate-x-0",
           collapsed && "lg:w-16",
           mobileOpen ? "translate-x-0" : "-translate-x-full",
         )}
       >
         <div
           className={cn(
-            "flex h-16 items-center justify-between border-b border-slate-200 px-5",
-            collapsed && "lg:justify-center lg:px-0",
+            "flex h-16 items-center justify-between gap-2 border-b border-slate-200 px-4",
+            collapsed && "lg:justify-center lg:gap-0 lg:px-0",
           )}
         >
           <Link
             href="/dashboard"
-            className="flex min-w-0 items-center gap-2.5 font-semibold text-slate-900"
+            className={cn(
+              "flex items-center gap-2.5 font-semibold text-slate-900",
+              collapsed && "lg:hidden",
+            )}
             onClick={() => setMobileOpen(false)}
-            title={collapsed ? "AI Expense Manager" : undefined}
-            aria-label={collapsed ? "AI Expense Manager" : undefined}
           >
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
               <Wallet className="h-4 w-4" />
             </span>
-            <span className={cn("truncate", collapsed && "lg:hidden")}>
-              AI Expense Manager
-            </span>
+            <span className="whitespace-nowrap">AI Expense Manager</span>
           </Link>
+          {collapsed && (
+            <button
+              type="button"
+              className="group relative hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:outline-none lg:flex"
+              onClick={toggleCollapsed}
+              aria-label="Expand sidebar"
+              aria-expanded={false}
+              title="Expand sidebar"
+            >
+              <span
+                aria-hidden="true"
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0"
+              >
+                <Wallet className="h-4 w-4" />
+              </span>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg bg-slate-100 text-slate-700 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </span>
+            </button>
+          )}
           {!collapsed && (
             <button
               type="button"
-              className="hidden rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:inline-flex"
+              className="hidden shrink-0 rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:inline-flex"
               onClick={toggleCollapsed}
               aria-label="Collapse sidebar"
               aria-expanded={true}
@@ -143,7 +165,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
           <button
             type="button"
-            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden"
+            className="shrink-0 rounded-md p-1.5 text-slate-500 hover:bg-slate-100 lg:hidden"
             onClick={() => setMobileOpen(false)}
             aria-label="Close navigation menu"
           >
@@ -152,18 +174,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto p-3" aria-label="Main navigation">
-          {collapsed && (
-            <button
-              type="button"
-              className="hidden w-full items-center justify-center rounded-lg px-2 py-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 lg:flex"
-              onClick={toggleCollapsed}
-              aria-label="Expand sidebar"
-              aria-expanded={false}
-              title="Expand sidebar"
-            >
-              <PanelLeftOpen className="h-4 w-4 shrink-0" />
-            </button>
-          )}
           {MAIN_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive =
@@ -190,7 +200,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                     isActive ? "text-emerald-600" : "text-slate-400",
                   )}
                 />
-                <span className={cn("truncate", collapsed && "lg:hidden")}>
+                <span className={cn("whitespace-nowrap", collapsed && "lg:hidden")}>
                   {item.label}
                 </span>
               </Link>
