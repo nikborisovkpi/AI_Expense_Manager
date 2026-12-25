@@ -95,4 +95,8 @@ class SupabasePrivateStorage:
 def build_storage_service(settings: Settings) -> PrivateStorageService:
     if settings.supabase_url and settings.supabase_secret_key:
         return SupabasePrivateStorage(settings)
+    if settings.environment.strip().lower() == "production":
+        raise ValueError(
+            "SUPABASE_URL and SUPABASE_SECRET_KEY are required when ENVIRONMENT=production."
+        )
     return InMemoryPrivateStorage()
