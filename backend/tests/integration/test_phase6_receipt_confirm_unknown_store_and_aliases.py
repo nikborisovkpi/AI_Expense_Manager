@@ -52,7 +52,7 @@ class UnknownStoreExtractor:
                 )
             ],
         )
-        return payload, {"ok": True}, "anthropic/claude-sonnet-4.6", "receipt_v1"
+        return payload, {"ok": True}, "anthropic/claude-sonnet-5.5", "receipt_v1"
 
 
 async def test_unknown_store_receipt_draft_edit_idempotent_confirm_and_alias_reuse(
