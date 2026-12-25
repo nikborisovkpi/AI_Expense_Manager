@@ -27,16 +27,29 @@ jobs:
   live-openrouter-zdr-evals:
     name: Live OpenRouter ZDR Smoke & Model Check
     runs-on: ubuntu-latest
-    if: ${{ secrets.OPENROUTER_API_KEY != '' }}
+    env:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     defaults:
       run:
         working-directory: backend
     steps:
+      - name: Check OPENROUTER_API_KEY
+        id: check
+        working-directory: .
+        run: |
+          if [ -n "$OPENROUTER_API_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
+        if: steps.check.outputs.enabled == 'true'
       - uses: astral-sh/setup-uv@v5
+        if: steps.check.outputs.enabled == 'true'
       - run: uv sync --dev
-      - env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        if: steps.check.outputs.enabled == 'true'
+      - if: steps.check.outputs.enabled == 'true'
+        env:
           OPENROUTER_PROVIDER_ZDR: "true"
           OPENROUTER_DATA_COLLECTION: "deny"
           OPENROUTER_REQUIRE_PARAMETERS: "true"
