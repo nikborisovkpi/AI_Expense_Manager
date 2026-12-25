@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -152,13 +153,23 @@ async def _seed_eval_fixture_dataset(
         session.add_all([milk_15, milk_35, detergent, unbought])
         await session.flush()
 
+        tz = ZoneInfo("Europe/Bucharest")
+        today = datetime.now(tz).date()
+        month_start = today.replace(day=1)
+        purchase_1_date = month_start
+        purchase_2_date = min(month_start + timedelta(days=11), today)
+        range_end = max(
+            month_start,
+            min(month_start + timedelta(days=9), today - timedelta(days=1)),
+        )
+
         budget = Budget(
             user_id=profile.id,
             name="Monthly Groceries",
             amount=Decimal("1000.00"),
             currency="RON",
             period="monthly",
-            start_date=date(2026, 11, 1),
+            start_date=month_start,
         )
         sl = ShoppingList(
             user_id=profile.id,
@@ -179,7 +190,14 @@ async def _seed_eval_fixture_dataset(
                 subtotal=Decimal("52.00"),
                 amount=Decimal("52.00"),
                 currency="RON",
-                purchase_date=datetime(2026, 11, 5, 10, 0, tzinfo=UTC),
+                purchase_date=datetime(
+                    purchase_1_date.year,
+                    purchase_1_date.month,
+                    purchase_1_date.day,
+                    10,
+                    0,
+                    tzinfo=UTC,
+                ),
                 items=[
                     PurchaseItemCreateInput(
                         product_id=milk_15.id,
@@ -207,7 +225,14 @@ async def _seed_eval_fixture_dataset(
                 subtotal=Decimal("7.50"),
                 amount=Decimal("7.50"),
                 currency="RON",
-                purchase_date=datetime(2026, 11, 12, 14, 0, tzinfo=UTC),
+                purchase_date=datetime(
+                    purchase_2_date.year,
+                    purchase_2_date.month,
+                    purchase_2_date.day,
+                    14,
+                    0,
+                    tzinfo=UTC,
+                ),
                 items=[
                     PurchaseItemCreateInput(
                         product_id=milk_15.id,
@@ -224,6 +249,8 @@ async def _seed_eval_fixture_dataset(
             "MILK_15_ID": str(milk_15.id),
             "UNBOUGHT_ID": str(unbought.id),
             "LIST_ID": str(sl.id),
+            "MONTH_START": month_start.isoformat(),
+            "RANGE_END": range_end.isoformat(),
         }
 
 
