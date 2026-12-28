@@ -14,7 +14,11 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.client import build_zdr_provider_preferences, check_and_record_daily_ai_budget
+from app.ai.client import (
+    _supports_temperature,
+    build_zdr_provider_preferences,
+    check_and_record_daily_ai_budget,
+)
 from app.ai.tools.read_tools import (
     READ_TOOL_DEFINITIONS,
     AgentToolContext,
@@ -160,9 +164,10 @@ class OpenRouterAgentModelRunner:
             payload: dict[str, Any] = {
                 "model": model_id,
                 "provider": provider_prefs,
-                "temperature": 0.0,
                 "messages": messages,
             }
+            if _supports_temperature(model_id):
+                payload["temperature"] = 0.0
             if tools:
                 payload["tools"] = tools
 
