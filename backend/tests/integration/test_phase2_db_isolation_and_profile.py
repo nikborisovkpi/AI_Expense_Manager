@@ -246,10 +246,13 @@ async def test_profile_endpoints_and_private_avatar_proxy(
         assert bad_upload.status_code == 400
 
         # 4. Upload valid PNG avatar
-        png_bytes = (
-            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
-            b"\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
-        )
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (2, 2), color=(10, 20, 30)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
         good_upload = await client.post(
             "/api/v1/profile/avatar",
             files={"file": ("avatar.png", png_bytes, "image/png")},

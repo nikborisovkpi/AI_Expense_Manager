@@ -75,7 +75,13 @@ async def test_receipt_upload_deduplication_watchdog_and_worker(
         await seed_reference_data(session)
     profile = await bootstrap_local_profile(session_factory)
 
-    jpg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (2, 2), color=(255, 255, 255)).save(buf, format="JPEG")
+    jpg_bytes = buf.getvalue()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # 1. Upload JPG receipt -> status='queued'

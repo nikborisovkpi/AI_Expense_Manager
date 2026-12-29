@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai.receipt.extractor import validate_image_bytes
 from app.core.config import Settings, SupportedCurrency
 from app.core.errors import BadRequestError, BootstrapUnavailableError, NotFoundError
 from app.core.timezone import detect_local_timezone
@@ -148,11 +149,13 @@ async def upload_profile_avatar(
             "Unsupported avatar image format. Allowed: JPEG, PNG, WEBP.",
             details={"content_type": content_type},
         )
-    if not data or len(data) > MAX_AVATAR_BYTES:
+    if not data or len(data) > settings.avatar_max_file_size_bytes:
+        max_mb = max(1, settings.avatar_max_file_size_bytes // (1024 * 1024))
         raise BadRequestError(
-            "Avatar image must be non-empty and at most 5 MB.",
+            f"Avatar image must be non-empty and at most {max_mb} MB.",
             details={"size_bytes": len(data)},
         )
+    validate_image_bytes(data)
 
     old_path = profile.avatar_path
     new_path = f"{profile.id}/{uuid.uuid4()}.{ext}"

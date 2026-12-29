@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.receipt.extractor import validate_image_bytes
+from app.ai.receipt.pdf_converter import validate_pdf_bytes
 from app.ai.receipt.schemas import EditableReceiptDraft, ValidationWarning
 from app.ai.receipt.validator import normalize_receipt_label, validate_editable_draft
 from app.core.config import Settings
@@ -91,6 +93,11 @@ async def upload_receipt(
             "Receipt file is empty or exceeds maximum allowed size (15 MB).",
             details={"size_bytes": len(data)},
         )
+
+    if norm_mime == "application/pdf":
+        validate_pdf_bytes(data)
+    else:
+        validate_image_bytes(data)
 
     file_hash = hashlib.sha256(data).hexdigest()
     repo = BaseRepository(session, user_id, Receipt)

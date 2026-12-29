@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.receipt.schemas import EditableReceiptDraft
 from app.api.deps import get_app_settings, get_current_profile, get_current_user_id, get_storage
+from app.api.uploads import read_upload_limited
 from app.core.config import Settings
 from app.db.session import get_db_session
 from app.models.profile import Profile
@@ -66,8 +67,13 @@ async def post_receipt_upload(
     storage: PrivateStorageService = Depends(get_storage),
     settings: Settings = Depends(get_app_settings),
 ) -> ReceiptSummaryResponse:
-    request.app.state.rate_limiter.check("receipt_upload")
-    data = await file.read()
+    request.app.state.rate_limiter.check(f"receipt_upload:{user_id}")
+    data = await read_upload_limited(
+        request,
+        file,
+        max_bytes=settings.receipt_max_file_size_bytes,
+        label="Receipt file",
+    )
     return await upload_receipt(
         session=session,
         user_id=user_id,

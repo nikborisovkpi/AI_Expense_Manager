@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_app_settings, get_current_profile, get_storage
+from app.api.uploads import read_upload_limited
 from app.core.config import Settings
 from app.db.session import get_db_session
 from app.models.profile import Profile
@@ -41,13 +42,20 @@ async def patch_profile(
 
 @router.post("/avatar", response_model=ProfileResponse)
 async def post_avatar(
+    request: Request,
     file: UploadFile = File(...),
     session: AsyncSession = Depends(get_db_session),
     profile: Profile = Depends(get_current_profile),
     storage: PrivateStorageService = Depends(get_storage),
     settings: Settings = Depends(get_app_settings),
 ) -> ProfileResponse:
-    data = await file.read()
+    request.app.state.rate_limiter.check(f"avatar_upload:{profile.id}")
+    data = await read_upload_limited(
+        request,
+        file,
+        max_bytes=settings.avatar_max_file_size_bytes,
+        label="Avatar image",
+    )
     updated = await upload_profile_avatar(
         session=session,
         profile=profile,

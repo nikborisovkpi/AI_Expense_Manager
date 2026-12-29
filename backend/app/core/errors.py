@@ -55,6 +55,17 @@ class ConflictError(AppError):
         super().__init__(status_code=409, code="conflict", message=message, details=details)
 
 
+class PayloadTooLargeError(AppError):
+    def __init__(
+        self,
+        message: str = "Uploaded file exceeds maximum allowed size",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            status_code=413, code="file_too_large", message=message, details=details
+        )
+
+
 class ValidationDomainError(AppError):
     def __init__(self, message: str, details: dict[str, Any] | None = None) -> None:
         super().__init__(status_code=422, code="validation_error", message=message, details=details)
@@ -122,6 +133,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             403: "forbidden",
             404: "not_found",
             409: "conflict",
+            413: "file_too_large",
             422: "validation_error",
             429: "rate_limit_exceeded",
             503: "bootstrap_unavailable",

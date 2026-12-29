@@ -66,8 +66,16 @@ async def test_unknown_store_receipt_draft_edit_idempotent_confirm_and_alias_reu
         await seed_reference_data(session)
     await bootstrap_local_profile(session_factory)
 
-    img1 = b"\x89PNG\r\n\x1a\nreceipt-unknown-1"
-    img2 = b"\x89PNG\r\n\x1a\nreceipt-unknown-2"
+    import io
+
+    from PIL import Image
+
+    buf1 = io.BytesIO()
+    Image.new("RGB", (2, 2), color=(1, 2, 3)).save(buf1, format="PNG")
+    img1 = buf1.getvalue()
+    buf2 = io.BytesIO()
+    Image.new("RGB", (2, 2), color=(4, 5, 6)).save(buf2, format="PNG")
+    img2 = buf2.getvalue()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # 1. Upload receipt from unknown local supermarket with total mismatch (19.00 vs 17.00)

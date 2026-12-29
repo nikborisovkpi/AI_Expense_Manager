@@ -89,6 +89,7 @@ class Settings(BaseSettings):
         alias="RECEIPT_WATCHDOG_INTERVAL_SECONDS",
     )
     receipt_max_file_size_bytes: int = 15 * 1024 * 1024  # 15 MB
+    avatar_max_file_size_bytes: int = 15 * 1024 * 1024  # 15 MB
 
     # AI safety & execution limits
     ai_daily_request_limit: int = Field(default=200, alias="AI_DAILY_REQUEST_LIMIT")

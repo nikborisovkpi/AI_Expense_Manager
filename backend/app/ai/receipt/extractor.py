@@ -5,16 +5,21 @@ from __future__ import annotations
 import io
 from typing import Any, Protocol
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.ai.client import OpenRouterZDRClient
 from app.ai.receipt.schemas import ExtractedReceiptPayload
 from app.core.config import Settings
+from app.core.errors import BadRequestError
 from app.db.seed import SYSTEM_TAXONOMY, slugify
 
 RECEIPT_PROMPT_VERSION = "receipt_v2"
 VISION_MAX_IMAGE_SIDE_PX = 2048
 VISION_MAX_PNG_BYTES = 3_500_000
+MAX_IMAGE_PIXELS = 25_000_000  # 25 MP cap against decompression bombs (R02)
+MAX_IMAGE_SIDE_PX = 10_000
+
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 VALID_SYSTEM_CATEGORY_SLUGS: tuple[str, ...] = tuple(
     slugify(child) for group in SYSTEM_TAXONOMY for child in group["children"]
@@ -43,6 +48,37 @@ Extract structured fields accurately:
 """
 
 
+def validate_image_bytes(
+    raw_bytes: bytes,
+    *,
+    max_pixels: int = MAX_IMAGE_PIXELS,
+    max_side_px: int = MAX_IMAGE_SIDE_PX,
+) -> tuple[int, int]:
+    """Inspect image header dimensions without decoding pixels to block decompression bombs."""
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as opened:
+            width, height = opened.size
+    except Image.DecompressionBombError as exc:
+        raise BadRequestError(
+            "Image dimensions exceed allowed pixel limits.",
+            details={"max_pixels": max_pixels},
+        ) from exc
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise BadRequestError("Invalid or corrupted image file.") from exc
+
+    if width <= 0 or height <= 0 or width * height > max_pixels or max(width, height) > max_side_px:
+        raise BadRequestError(
+            "Image dimensions exceed allowed limits.",
+            details={
+                "width": width,
+                "height": height,
+                "max_pixels": max_pixels,
+                "max_side_px": max_side_px,
+            },
+        )
+    return width, height
+
+
 def normalize_receipt_image_for_vision(
     raw_bytes: bytes,
     *,
@@ -50,6 +86,7 @@ def normalize_receipt_image_for_vision(
     max_png_bytes: int = VISION_MAX_PNG_BYTES,
 ) -> tuple[bytes, str]:
     """Apply EXIF orientation, bound pixel dimensions, and return matching MIME bytes in memory."""
+    validate_image_bytes(raw_bytes)
     with Image.open(io.BytesIO(raw_bytes)) as opened:
         src_format = (opened.format or "").upper()
         transposed = ImageOps.exif_transpose(opened)
