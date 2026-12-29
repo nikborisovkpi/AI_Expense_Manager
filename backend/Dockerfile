@@ -4,9 +4,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.13 /uv /uvx /bin/
 
 WORKDIR /app
 
-# python:3.12-slim omits system zoneinfo data; required by ZoneInfo(profile.timezone).
+# python:3.12-slim omits system zoneinfo data; tzdata-legacy preserves aliases like Europe/Kiev.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tzdata \
+    && apt-get install -y --no-install-recommends tzdata tzdata-legacy \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
