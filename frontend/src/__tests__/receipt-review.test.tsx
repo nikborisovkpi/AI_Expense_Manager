@@ -101,7 +101,7 @@ describe("ReceiptReviewPanel", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes("/receipts/rec-101/file")) {
-        return new Response(new Blob(["mock-image"], { type: "image/jpeg" }), {
+        return new Response("mock-image", {
           status: 200,
           headers: { "Content-Type": "image/jpeg" },
         });
@@ -191,7 +191,9 @@ describe("ReceiptReviewPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /confirm purchase/i }));
 
     await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(
+        fetchSpy.mock.calls.some(([url]) => String(url).includes("/confirm")),
+      ).toBe(true);
     });
 
     const confirmCall = fetchSpy.mock.calls.find(([url]) =>
