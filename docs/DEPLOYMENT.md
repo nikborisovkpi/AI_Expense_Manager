@@ -22,7 +22,8 @@ Target architecture for the MVP (branch `deploy/vercel-railway`):
 1. Keep your existing project in **West EU (Ireland / `eu-west-1`)**.
 2. Confirm two **private** Storage buckets exist: `receipts` and `avatars`.
 3. Copy the **Session pooler** (or direct) connection string on **port `5432`** (not transaction pooler `6543`, because `asyncpg` uses prepared statements by default). Use the `postgresql+asyncpg://` driver prefix.
-4. Note: Free projects pause after 7 days of inactivity, which is normally avoided while the Railway worker polls the database. Keep an eye on the **5 GB monthly egress** quota.
+4. **Row Level Security (RLS):** Migration `0002_enable_rls` enables RLS on all 19 tables in `public` (18 application tables + `alembic_version`) with **no** `anon`/`authenticated` PostgREST policies (default-deny). The backend connects directly via `DATABASE_URL` (`postgres` role with `BYPASSRLS`) and continues operating normally, while direct Supabase Data API requests with the public/anon key return no rows. As defense-in-depth, you may also disable the Data API or remove `public` from exposed schemas in **Project Settings -> Data API**.
+5. Note: Free projects pause after 7 days of inactivity, which is normally avoided while the Railway worker polls the database. Keep an eye on the **5 GB monthly egress** quota.
 
 ---
 

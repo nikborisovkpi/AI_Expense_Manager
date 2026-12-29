@@ -36,6 +36,13 @@ jobs:
         run: uv run ruff check .
       - name: Mypy type check
         run: uv run mypy app
+      - name: Verify Alembic migrations on empty PostgreSQL
+        env:
+          ENVIRONMENT: test
+          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/ai_expense_manager_test
+        run: |
+          uv run alembic upgrade head
+          uv run alembic check
       - name: Run unit & integration tests (excluding live OpenRouter evals)
         env:
           ENVIRONMENT: test

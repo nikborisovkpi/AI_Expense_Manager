@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -46,6 +47,14 @@ class Receipt(Base):
         UniqueConstraint("user_id", "idempotency_key", name="uq_receipts_user_idempotency"),
         Index("ix_receipts_user_status", "user_id", "status"),
         Index("ix_receipts_user_file_hash", "user_id", "file_hash"),
+        Index(
+            "uq_receipts_active_file_hash",
+            "user_id",
+            "file_hash",
+            unique=True,
+            postgresql_where=text("status NOT IN ('cancelled', 'failed')"),
+            sqlite_where=text("status NOT IN ('cancelled', 'failed')"),
+        ),
         Index("ix_receipts_fingerprint", "receipt_fingerprint"),
     )
 
