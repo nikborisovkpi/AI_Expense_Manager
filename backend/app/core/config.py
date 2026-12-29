@@ -41,8 +41,13 @@ class Settings(BaseSettings):
     )
     supabase_url: str = Field(default="", alias="SUPABASE_URL")
     supabase_secret_key: str = Field(default="", alias="SUPABASE_SECRET_KEY")
+    supabase_jwt_secret: str = Field(default="", alias="SUPABASE_JWT_SECRET")
     supabase_receipts_bucket: str = Field(default="receipts", alias="SUPABASE_RECEIPTS_BUCKET")
     supabase_avatars_bucket: str = Field(default="avatars", alias="SUPABASE_AVATARS_BUCKET")
+
+    # Authentication & multi-user profile binding
+    auth_required: bool | None = Field(default=None, alias="AUTH_REQUIRED")
+    legacy_owner_email: str = Field(default="", alias="LEGACY_OWNER_EMAIL")
 
     # Provider-agnostic OpenRouter under strict ZDR
     openrouter_api_key: str = Field(default="", alias="OPENROUTER_API_KEY")
@@ -127,6 +132,20 @@ class Settings(BaseSettings):
                 "OPENROUTER_REQUIRE_PARAMETERS=true (require_parameters) is mandatory."
             )
         return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.strip().lower() == "production"
+
+    @property
+    def is_auth_required(self) -> bool:
+        if self.is_production:
+            return True
+        if self.auth_required is not None:
+            return self.auth_required
+        if self.environment.strip().lower() == "test":
+            return False
+        return bool(self.supabase_url.strip() or self.supabase_jwt_secret.strip())
 
     @property
     def cors_origins_list(self) -> list[str]:

@@ -30,6 +30,10 @@ class Profile(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    auth_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), unique=True, nullable=True
+    )
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True, index=True)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False, default="Local Shopper")
     avatar_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     avatar_mime_type: Mapped[str | None] = mapped_column(String(64), nullable=True)

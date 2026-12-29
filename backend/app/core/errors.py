@@ -36,6 +36,13 @@ class BadRequestError(AppError):
         super().__init__(status_code=400, code="bad_request", message=message, details=details)
 
 
+class UnauthorizedError(AppError):
+    def __init__(
+        self, message: str = "Authentication required", details: dict[str, Any] | None = None
+    ) -> None:
+        super().__init__(status_code=401, code="unauthorized", message=message, details=details)
+
+
 class ForbiddenError(AppError):
     def __init__(
         self, message: str = "Unauthorized operation", details: dict[str, Any] | None = None
@@ -130,6 +137,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def handle_http_exception(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
         code_map = {
             400: "bad_request",
+            401: "unauthorized",
             403: "forbidden",
             404: "not_found",
             409: "conflict",

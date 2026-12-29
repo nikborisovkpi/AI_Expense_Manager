@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.agents.shopping_agent import AgentModelRunner
 from app.api.v1.router import api_v1_router
+from app.core.auth import JWTVerifier
 from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
@@ -48,11 +49,12 @@ def create_app(
         if resolved_settings.environment != "test":
             async with resolved_session_factory() as session:
                 await seed_reference_data(session)
-            await bootstrap_local_profile(
-                resolved_session_factory,
-                default_currency=resolved_settings.default_currency,
-                default_locale=resolved_settings.default_locale,
-            )
+            if not resolved_settings.is_auth_required:
+                await bootstrap_local_profile(
+                    resolved_session_factory,
+                    default_currency=resolved_settings.default_currency,
+                    default_locale=resolved_settings.default_locale,
+                )
             # Startup watchdog runs BEFORE worker begins polling (Blueprint Section 7.1)
             await recover_expired_receipt_leases(resolved_session_factory)
             worker_task = asyncio.create_task(
@@ -78,17 +80,27 @@ def create_app(
             if owns_engine and engine is not None:
                 await engine.dispose()
 
+    is_prod = resolved_settings.is_production
+    if is_prod and not (
+        resolved_settings.supabase_url.strip() or resolved_settings.supabase_jwt_secret.strip()
+    ):
+        raise ValueError(
+            "SUPABASE_URL or SUPABASE_JWT_SECRET is required when ENVIRONMENT=production."
+        )
+
     application = FastAPI(
         title="AI Grocery & Household Shopping Expense Manager API",
         version=resolved_settings.app_version,
-        docs_url="/docs",
-        redoc_url="/redoc",
+        docs_url=None if is_prod else "/docs",
+        redoc_url=None if is_prod else "/redoc",
+        openapi_url=None if is_prod else "/openapi.json",
         lifespan=lifespan,
     )
     application.state.settings = resolved_settings
     application.state.session_factory = resolved_session_factory
     application.state.storage_service = resolved_storage
     application.state.agent_runner = agent_runner
+    application.state.jwt_verifier = JWTVerifier(resolved_settings)
     application.state.rate_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60.0)
     application.state.telemetry = TelemetryRecorder(resolved_settings)
 

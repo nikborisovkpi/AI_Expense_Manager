@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.receipt.extractor import validate_image_bytes
+from app.core.auth import AuthContext
 from app.core.config import Settings, SupportedCurrency
 from app.core.errors import BadRequestError, BootstrapUnavailableError, NotFoundError
 from app.core.timezone import detect_local_timezone
@@ -33,6 +34,7 @@ def to_profile_response(profile: Profile) -> ProfileResponse:
     merged_prefs = {**default_profile_preferences(), **(profile.preferences or {})}
     return ProfileResponse(
         id=profile.id,
+        email=profile.email,
         display_name=profile.display_name,
         preferred_currency=cast(SupportedCurrency, profile.preferred_currency),
         locale=profile.locale,
@@ -110,6 +112,83 @@ async def get_active_profile(session: AsyncSession) -> Profile:
     if profile is None:
         raise BootstrapUnavailableError()
     return profile
+
+
+async def get_or_create_profile_for_auth_user(
+    session: AsyncSession,
+    auth_ctx: AuthContext,
+    settings: Settings,
+) -> Profile:
+    """Resolve or atomically create a Profile for a verified Supabase Auth user (R43)."""
+    existing = await session.scalar(
+        select(Profile).where(Profile.auth_user_id == auth_ctx.auth_user_id)
+    )
+    if existing is not None:
+        return existing
+
+    # Optional one-time binding of the legacy single-user installation profile to its owner
+    owner_email = settings.legacy_owner_email.strip().lower()
+    if (
+        owner_email
+        and auth_ctx.email is not None
+        and auth_ctx.email_verified
+        and auth_ctx.email == owner_email
+    ):
+        installation = await session.scalar(
+            select(AppInstallation).where(AppInstallation.singleton_key.is_(True))
+        )
+        if installation is not None:
+            legacy_profile = await session.scalar(
+                select(Profile).where(
+                    Profile.id == installation.active_profile_id,
+                    Profile.auth_user_id.is_(None),
+                )
+            )
+            if legacy_profile is not None:
+                try:
+                    legacy_profile.auth_user_id = auth_ctx.auth_user_id
+                    legacy_profile.email = auth_ctx.email
+                    if auth_ctx.display_name and legacy_profile.display_name == "Local Shopper":
+                        legacy_profile.display_name = auth_ctx.display_name
+                    await session.commit()
+                    await session.refresh(legacy_profile)
+                    return legacy_profile
+                except IntegrityError:
+                    await session.rollback()
+                    bound = await session.scalar(
+                        select(Profile).where(Profile.auth_user_id == auth_ctx.auth_user_id)
+                    )
+                    if bound is not None:
+                        return bound
+
+    fallback_name = (
+        auth_ctx.display_name
+        or (auth_ctx.email.split("@", 1)[0] if auth_ctx.email else None)
+        or "Shopper"
+    )[:120]
+
+    try:
+        profile = Profile(
+            auth_user_id=auth_ctx.auth_user_id,
+            email=auth_ctx.email,
+            display_name=fallback_name,
+            preferred_currency=settings.default_currency,
+            locale=settings.default_locale,
+            timezone="UTC",
+            preferences=default_profile_preferences(),
+        )
+        session.add(profile)
+        await session.commit()
+        await session.refresh(profile)
+        return profile
+    except IntegrityError:
+        await session.rollback()
+        created = await session.scalar(
+            select(Profile).where(Profile.auth_user_id == auth_ctx.auth_user_id)
+        )
+        if created is None:
+            raise BootstrapUnavailableError("Failed to initialize user profile") from None
+        return created
 
 
 async def update_active_profile(
