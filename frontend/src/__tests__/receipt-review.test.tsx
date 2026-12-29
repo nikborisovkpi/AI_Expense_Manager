@@ -95,8 +95,18 @@ describe("ReceiptReviewPanel", () => {
   });
 
   it("renders validation warnings with severity badges and constructs exact confirm payload on user edits", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-receipt-preview");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/receipts/rec-101/file")) {
+        return new Response(new Blob(["mock-image"], { type: "image/jpeg" }), {
+          status: 200,
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      }
+      return new Response(
         JSON.stringify({
           id: "pur-999",
           store_id: "store-1",
@@ -124,8 +134,8 @@ describe("ReceiptReviewPanel", () => {
           status: 201,
           headers: { "Content-Type": "application/json" },
         },
-      ),
-    );
+      );
+    });
 
     const onConfirmed = vi.fn();
 
@@ -138,11 +148,11 @@ describe("ReceiptReviewPanel", () => {
       />,
     );
 
-    // 1. Verify receipt preview image points to /receipts/{id}/file
-    const previewImg = screen.getByAltText(
+    // 1. Verify receipt preview image loads via authenticated blob fetch
+    const previewImg = (await screen.findByAltText(
       "Original receipt preview",
-    ) as HTMLImageElement;
-    expect(previewImg.src).toContain("/api/v1/receipts/rec-101/file");
+    )) as HTMLImageElement;
+    expect(previewImg.src).toBe("blob:mock-receipt-preview");
 
     // 2. Verify validation warnings display
     const warningsBox = screen.getByTestId("validation-warnings");
@@ -184,7 +194,11 @@ describe("ReceiptReviewPanel", () => {
       expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
 
-    const [calledUrl, requestInit] = fetchSpy.mock.calls[0]!;
+    const confirmCall = fetchSpy.mock.calls.find(([url]) =>
+      String(url).includes("/confirm"),
+    );
+    expect(confirmCall).toBeDefined();
+    const [calledUrl, requestInit] = confirmCall!;
     expect(calledUrl).toBe(
       "http://localhost:8000/api/v1/receipts/rec-101/confirm",
     );

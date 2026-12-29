@@ -18,6 +18,7 @@ import {
   useConfirmReceipt,
   useSaveReceiptDraft,
 } from "@/hooks/api/use-receipts";
+import { useAuthenticatedBlobUrl } from "@/hooks/use-authenticated-blob-url";
 import { createIdempotencyKey, toNumber } from "@/lib/formatters";
 import {
   type Category,
@@ -126,6 +127,11 @@ export function ReceiptReviewPanel({
   const confirmMutation = useConfirmReceipt();
 
   const fileUrl = getReceiptFileUrl(result.id);
+  const {
+    blobUrl: previewUrl,
+    isLoading: previewLoading,
+    error: previewError,
+  } = useAuthenticatedBlobUrl(fileUrl);
   const isPdf = fileType.toLowerCase().includes("pdf");
   const isConfirmed = result.status === "confirmed";
   const isBusy = saveDraftMutation.isPending || confirmMutation.isPending;
@@ -258,21 +264,31 @@ export function ReceiptReviewPanel({
                 Private backend stream · {result.model_name ?? "OCR Pipeline"}
               </p>
             </div>
-            <a
-              href={fileUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline"
-            >
-              Open file
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
+            {previewUrl && (
+              <a
+                href={previewUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:underline"
+              >
+                Open file
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
           </div>
 
           <div className="mt-3 flex min-h-72 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
-            {isPdf ? (
+            {previewLoading ? (
+              <p className="p-4 text-xs text-slate-500">
+                Loading receipt preview...
+              </p>
+            ) : previewError || !previewUrl ? (
+              <p className="p-4 text-xs text-rose-700">
+                {previewError ?? "Unable to load receipt preview."}
+              </p>
+            ) : isPdf ? (
               <object
-                data={fileUrl}
+                data={previewUrl}
                 type="application/pdf"
                 aria-label="Original receipt PDF preview"
                 className="h-96 w-full"
@@ -280,7 +296,7 @@ export function ReceiptReviewPanel({
                 <p className="p-4 text-xs text-slate-600">
                   PDF preview unavailable in this browser.{" "}
                   <a
-                    href={fileUrl}
+                    href={previewUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="font-semibold text-emerald-700 underline"
@@ -292,7 +308,7 @@ export function ReceiptReviewPanel({
             ) : (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={fileUrl}
+                src={previewUrl}
                 alt="Original receipt preview"
                 className="max-h-[32rem] w-auto object-contain"
               />

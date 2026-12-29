@@ -68,6 +68,7 @@ export interface ProfilePreferences {
 
 export interface Profile {
   id: string;
+  email?: string | null;
   display_name: string;
   preferred_currency: CurrencyCode;
   locale: string;

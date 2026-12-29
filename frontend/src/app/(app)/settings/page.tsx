@@ -13,11 +13,13 @@ import {
   UserCircle2,
 } from "lucide-react";
 import { useRef, useState } from "react";
+import { useAuth } from "@/components/auth/auth-provider";
 import {
   ErrorBanner,
   LoadingState,
   StatusBadge,
 } from "@/components/ui/status-states";
+import { useAuthenticatedBlobUrl } from "@/hooks/use-authenticated-blob-url";
 import {
   getProfileAvatarUrl,
   useCreateStore,
@@ -81,9 +83,11 @@ function ProfileSettingsForm({ profile }: { profile: Profile }) {
     setSavedBanner(true);
   };
 
-  const avatarUrl = profile.has_avatar
+  const avatarApiUrl = profile.has_avatar
     ? getProfileAvatarUrl(profile.updated_at)
     : null;
+  const { blobUrl: avatarUrl } = useAuthenticatedBlobUrl(avatarApiUrl);
+  const { isAuthEnabled, signOut } = useAuth();
 
   return (
     <form
@@ -106,15 +110,26 @@ function ProfileSettingsForm({ profile }: { profile: Profile }) {
           </div>
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Local Profile &amp; Avatar
+              Account Profile &amp; Avatar
             </h2>
             <p className="text-xs text-slate-500">
-              Private backend-streamed avatar (`GET /profile/avatar`)
+              {profile.email
+                ? `${profile.email} · Private avatar`
+                : "Private backend-streamed avatar"}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
+          {isAuthEnabled && (
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Sign Out
+            </button>
+          )}
           <input
             ref={fileInputRef}
             type="file"

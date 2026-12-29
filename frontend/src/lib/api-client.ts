@@ -1,3 +1,4 @@
+import { getAccessToken } from "@/lib/supabase";
 import type { ApiErrorEnvelope } from "@/types/api";
 
 export const DEFAULT_API_BASE_URL = "http://localhost:8000/api/v1";
@@ -137,6 +138,12 @@ export async function apiRequest<T>(
 
   if (!headers.has("Accept")) {
     headers.set("Accept", "application/json");
+  }
+  if (!headers.has("Authorization")) {
+    const token = await getAccessToken();
+    if (token) {
+      headers.set("Authorization", `Bearer ${token}`);
+    }
   }
 
   let requestBody: BodyInit | undefined;

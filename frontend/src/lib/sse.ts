@@ -1,4 +1,5 @@
 import { ApiClientError, buildApiUrl } from "@/lib/api-client";
+import { getAccessToken } from "@/lib/supabase";
 import type {
   AgentActionRequiredEvent,
   AgentChatRequest,
@@ -70,12 +71,17 @@ export async function streamAgentChat({
   onEvent,
 }: StreamAgentChatOptions): Promise<void> {
   const url = buildApiUrl("/agent/chat");
+  const token = await getAccessToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   const response = await fetch(url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
+    headers,
     body: JSON.stringify(payload),
     signal,
   });

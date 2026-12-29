@@ -89,10 +89,27 @@ Target architecture for the MVP (branch `deploy/vercel-railway`):
 
 ---
 
-## 5. Next Milestone: Multi-User Registration
+## 5. Multi-User Authentication & Owner Account Migration (Supabase Auth)
 
-When adding user registration (e.g., Supabase Auth, free up to 50k MAU):
-1. Replace `get_current_profile` in `backend/app/api/deps.py` to verify JWTs instead of resolving the `app_installation` singleton.
-2. Attach `Authorization: Bearer <token>` in `frontend/src/lib/api-client.ts` and `frontend/src/lib/sse.ts`.
-3. Update `receipts/{id}/file` and `profile/avatar` image/download flows to work with auth (short-lived signed URLs or authenticated blob fetch).
-4. Change `SlidingWindowRateLimiter` keys from static strings to per-`user_id`.
+Authentication is enforced via **Supabase Auth** (`ENVIRONMENT=production` requires `SUPABASE_URL` or `SUPABASE_JWT_SECRET`, disables `/docs` and `/redoc`, and verifies Bearer JWTs on all `/api/v1/*` routes except `/api/v1/health`).
+
+### 5.1 Supabase Dashboard Configuration
+1. **Authentication -> Providers -> Email:** enable Email provider and enable **Confirm email**.
+2. **Authentication -> URL Configuration:**
+   - **Site URL:** `https://<your-app>.vercel.app`
+   - **Redirect URLs:** add `https://<your-app>.vercel.app/auth/callback` and `http://localhost:3000/auth/callback`.
+
+### 5.2 Railway Backend Variables
+1. Confirm `SUPABASE_URL` and `SUPABASE_SECRET_KEY` are set (JWT verification uses JWKS from `${SUPABASE_URL}/auth/v1/.well-known/jwks.json`; optionally set `SUPABASE_JWT_SECRET` for legacy HS256 projects).
+2. **Migrating your existing single-user profile without losing data:**
+   - Before your first login, set `LEGACY_OWNER_EMAIL=<your-email>` on Railway.
+   - Register via `/login` -> **Create Account** with that email, confirm the email link, and sign in.
+   - On your first authenticated request, the backend binds your existing `app_installation` profile (preserving `profiles.id`, all purchases, receipts, budgets, shopping lists, and Storage paths) to your new Supabase Auth `sub`.
+   - After verifying your data is visible, **remove `LEGACY_OWNER_EMAIL`** from Railway variables.
+
+### 5.3 Vercel Frontend Variables
+1. Add build-time variables in Vercel Project Settings:
+   - `NEXT_PUBLIC_SUPABASE_URL=https://<your-project>.supabase.co`
+   - `NEXT_PUBLIC_SUPABASE_ANON_KEY=<your-supabase-anon-or-publishable-key>`
+2. Redeploy Vercel so `NEXT_PUBLIC_*` variables are embedded in the bundle.
+3. Once login & registration are verified, disable **Vercel Authentication** under **Settings -> Deployment Protection** to open the app to other users.
