@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import httpx
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +19,7 @@ from app.ai.client import (
     _supports_temperature,
     build_zdr_provider_preferences,
     check_and_record_daily_ai_budget,
+    record_daily_ai_tokens,
 )
 from app.ai.tools.read_tools import (
     READ_TOOL_DEFINITIONS,
@@ -38,6 +40,11 @@ from app.services.agent_action_service import (
 )
 
 AGENT_PROMPT_VERSION = "assistant_v1"
+MAX_TOOL_ERROR_ATTEMPTS = 3
+TOOL_ERROR_FALLBACK_MESSAGE = (
+    "На жаль, не вдалося відшукати необхідної інформації для відповіді. "
+    "Спробуйте, будь ласка, ще раз."
+)
 
 SHOPPING_AGENT_SYSTEM_PROMPT_TEMPLATE = """You are the AI Grocery & Household Shopping Assistant.
 Current UTC time: {now_utc}
@@ -317,13 +324,25 @@ async def stream_agent_chat_sse(
     yield _sse_frame("status", {"state": "thinking", "conversation_id": str(conv.id)})
 
     tool_ctx = AgentToolContext(session=session, profile=profile, now_utc=now)
+    tool_error_count = 0
+    tool_retries_exhausted = False
 
     try:
         for _step_idx in range(settings.ai_agent_max_steps):
+            await check_and_record_daily_ai_budget(
+                session,
+                profile.id,
+                settings,
+                increment_request=False,
+            )
             step = await model_runner.next_step(messages=llm_messages, tools=all_tools)
+            step_tokens = step.input_tokens + step.output_tokens
             total_in_tokens += step.input_tokens
             total_out_tokens += step.output_tokens
             last_model_used = step.model_used
+            if step_tokens > 0:
+                await record_daily_ai_tokens(session, profile.id, step_tokens)
+                await session.commit()
 
             if not step.tool_calls:
                 final_text = step.assistant_text.strip()
@@ -354,57 +373,104 @@ async def stream_agent_chat_sse(
 
                 yield _sse_frame("status", {"state": "calling_tool", "tool": t_name})
 
-                if t_name in ALLOWED_WRITE_TOOLS:
-                    pending_action = await create_pending_agent_action(
-                        session,
-                        profile.id,
-                        conversation_id=conv.id,
-                        action_type=t_name,
-                        raw_arguments=t_args,
-                    )
-                    await session.commit()
-                    proposal_summary = {
-                        "action_id": str(pending_action.id),
-                        "action_type": pending_action.action_type,
-                        "arguments": pending_action.arguments,
-                        "status": pending_action.status,
-                        "expires_at": pending_action.expires_at.isoformat(),
+                try:
+                    if t_name in ALLOWED_WRITE_TOOLS:
+                        pending_action = await create_pending_agent_action(
+                            session,
+                            profile.id,
+                            conversation_id=conv.id,
+                            action_type=t_name,
+                            raw_arguments=t_args,
+                        )
+                        await session.commit()
+                        proposal_summary = {
+                            "action_id": str(pending_action.id),
+                            "action_type": pending_action.action_type,
+                            "arguments": pending_action.arguments,
+                            "status": pending_action.status,
+                            "expires_at": pending_action.expires_at.isoformat(),
+                        }
+                        recorded_tool_results.append(proposal_summary)
+                        yield _sse_frame("action_required", proposal_summary)
+
+                        llm_messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tc["id"],
+                                "content": _frame_tool_data(proposal_summary),
+                            }
+                        )
+                        paused_for_write = True
+                        outcome = "action_proposed"
+                    else:
+                        envelope = await asyncio.wait_for(
+                            execute_read_tool(tool_ctx, t_name, t_args),
+                            timeout=settings.ai_tool_timeout_seconds,
+                        )
+                        env_dict = envelope.model_dump(mode="json")
+                        recorded_tool_results.append(env_dict)
+                        for sid in envelope.source_record_ids:
+                            if sid not in collected_source_ids:
+                                collected_source_ids.append(sid)
+
+                        llm_messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tc["id"],
+                                "content": _frame_tool_data(env_dict),
+                            }
+                        )
+                except (
+                    AppError,
+                    ValidationError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    TimeoutError,
+                ) as tool_exc:
+                    await session.rollback()
+                    tool_error_count += 1
+                    err_code = tool_exc.code if isinstance(tool_exc, AppError) else "tool_error"
+                    err_payload = {
+                        "error": True,
+                        "code": err_code,
+                        "tool": t_name,
+                        "message": str(tool_exc),
+                        "attempt": tool_error_count,
+                        "max_attempts": MAX_TOOL_ERROR_ATTEMPTS,
+                        "hint": "Correct the tool name or arguments and try again.",
                     }
-                    recorded_tool_results.append(proposal_summary)
-                    yield _sse_frame("action_required", proposal_summary)
-
+                    recorded_tool_results.append(err_payload)
                     llm_messages.append(
                         {
                             "role": "tool",
                             "tool_call_id": tc["id"],
-                            "content": _frame_tool_data(proposal_summary),
+                            "content": _frame_tool_data(err_payload),
                         }
                     )
-                    paused_for_write = True
-                    outcome = "action_proposed"
-                else:
-                    envelope = await asyncio.wait_for(
-                        execute_read_tool(tool_ctx, t_name, t_args),
-                        timeout=settings.ai_tool_timeout_seconds,
-                    )
-                    env_dict = envelope.model_dump(mode="json")
-                    recorded_tool_results.append(env_dict)
-                    for sid in envelope.source_record_ids:
-                        if sid not in collected_source_ids:
-                            collected_source_ids.append(sid)
+                    if tool_error_count >= MAX_TOOL_ERROR_ATTEMPTS:
+                        tool_retries_exhausted = True
+                        outcome = "tool_error_fallback"
+                        final_text = TOOL_ERROR_FALLBACK_MESSAGE
+                        break
 
-                    llm_messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc["id"],
-                            "content": _frame_tool_data(env_dict),
-                        }
-                    )
+            if tool_retries_exhausted:
+                break
 
             if paused_for_write:
+                await check_and_record_daily_ai_budget(
+                    session,
+                    profile.id,
+                    settings,
+                    increment_request=False,
+                )
                 closing = await model_runner.next_step(messages=llm_messages, tools=[])
+                closing_tokens = closing.input_tokens + closing.output_tokens
                 total_in_tokens += closing.input_tokens
                 total_out_tokens += closing.output_tokens
+                if closing_tokens > 0:
+                    await record_daily_ai_tokens(session, profile.id, closing_tokens)
+                    await session.commit()
                 final_text = closing.assistant_text.strip() or (
                     "I prepared that action proposal. "
                     "Please review and approve the confirmation card below."
@@ -427,18 +493,34 @@ async def stream_agent_chat_sse(
             )
         yield _sse_frame("error", {"code": exc.code, "message": exc.message})
         return
+    except Exception as exc:
+        outcome = "error"
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        if telemetry is not None:
+            telemetry.record_ai_trace(
+                run_type="agent_chat",
+                model_name=last_model_used,
+                prompt_version=AGENT_PROMPT_VERSION,
+                tool_names=[tc["name"] for tc in recorded_tool_calls],
+                input_tokens=total_in_tokens,
+                output_tokens=total_out_tokens,
+                latency_ms=latency_ms,
+                outcome=outcome,
+                metadata={"conversation_id": str(conv.id), "error_code": type(exc).__name__},
+            )
+        yield _sse_frame(
+            "error",
+            {
+                "code": "agent_internal_error",
+                "message": "An unexpected error occurred while generating the response.",
+            },
+        )
+        return
 
     if not final_text:
         final_text = "I completed checking your shopping data."
 
     latency_ms = int((time.perf_counter() - started) * 1000)
-    await check_and_record_daily_ai_budget(
-        session,
-        profile.id,
-        settings,
-        tokens_used=total_in_tokens + total_out_tokens,
-        increment_request=False,
-    )
 
     if telemetry is not None:
         telemetry.record_ai_trace(

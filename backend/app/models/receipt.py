@@ -94,6 +94,10 @@ class Receipt(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    next_retry_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)

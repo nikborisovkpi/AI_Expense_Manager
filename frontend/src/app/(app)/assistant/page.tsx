@@ -6,13 +6,15 @@ import {
   Database,
   Loader2,
   MessageSquarePlus,
+  RotateCcw,
   Send,
   Sparkles,
+  Square,
   Trash2,
   User,
   Wrench,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ActionConfirmationCard } from "@/components/assistant/action-confirmation-card";
 import {
   ErrorBanner,
@@ -102,7 +104,9 @@ export default function AssistantPage() {
   const [inputText, setInputText] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamError, setStreamError] = useState<unknown>(null);
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [liveTurn, setLiveTurn] = useState<LiveTurnState | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const conversationsQuery = useConversations();
   const conversationDetailQuery = useConversation(selectedConversationId);
@@ -111,12 +115,20 @@ export default function AssistantPage() {
   const conversations = conversationsQuery.data ?? [];
   const persistedMessages = conversationDetailQuery.data?.messages ?? [];
 
+  const stopStreaming = () => {
+    abortControllerRef.current?.abort();
+  };
+
   const sendMessage = async (rawPrompt?: string) => {
     const text = (rawPrompt ?? inputText).trim();
     if (!text || isStreaming) return;
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setInputText("");
     setStreamError(null);
+    setLastFailedPrompt(null);
     setIsStreaming(true);
     setLiveTurn({
       userMessage: text,
@@ -134,10 +146,12 @@ export default function AssistantPage() {
           message: text,
           conversation_id: selectedConversationId,
         },
+        signal: controller.signal,
         onEvent: (evt) => {
           if (evt.event === "status") {
             if (evt.data.conversation_id) {
               resolvedConvId = evt.data.conversation_id;
+              setSelectedConversationId(evt.data.conversation_id);
             }
             const label =
               evt.data.state === "calling_tool" && evt.data.tool
@@ -157,6 +171,7 @@ export default function AssistantPage() {
             );
           } else if (evt.event === "message") {
             resolvedConvId = evt.data.conversation_id;
+            setSelectedConversationId(evt.data.conversation_id);
             setLiveTurn((prev) =>
               prev
                 ? {
@@ -169,6 +184,7 @@ export default function AssistantPage() {
             );
           } else if (evt.event === "done") {
             resolvedConvId = evt.data.conversation_id;
+            setSelectedConversationId(evt.data.conversation_id);
           }
         },
       });
@@ -186,8 +202,36 @@ export default function AssistantPage() {
       }
       setLiveTurn(null);
     } catch (err) {
-      setStreamError(err);
+      const isAborted =
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err instanceof Error && err.name === "AbortError");
+
+      // Always clear the "Thinking..." indicator on failure or stop (R13)
+      setLiveTurn((prev) =>
+        prev && (prev.assistantContent || prev.pendingActions.length > 0)
+          ? { ...prev, statusLabel: null }
+          : null,
+      );
+
+      if (resolvedConvId) {
+        setSelectedConversationId(resolvedConvId);
+        void queryClient.invalidateQueries({
+          queryKey: ["agent", "conversations"],
+        });
+        void queryClient.refetchQueries({
+          queryKey: ["agent", "conversations", resolvedConvId],
+        });
+      }
+
+      if (isAborted) {
+        setLastFailedPrompt(text);
+      } else {
+        setStreamError(err);
+        setLastFailedPrompt(text);
+      }
     } finally {
+      abortControllerRef.current = null;
       setIsStreaming(false);
     }
   };
@@ -427,7 +471,19 @@ export default function AssistantPage() {
             )}
 
             {streamError !== null && (
-              <ErrorBanner title="Assistant chat error" error={streamError} />
+              <div className="space-y-2">
+                <ErrorBanner title="Assistant chat error" error={streamError} />
+                {lastFailedPrompt && !isStreaming && (
+                  <button
+                    type="button"
+                    onClick={() => void sendMessage(lastFailedPrompt)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Retry
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
@@ -448,14 +504,25 @@ export default function AssistantPage() {
               aria-label="Chat message"
               className="flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:border-emerald-500 focus:outline-none disabled:bg-slate-100"
             />
-            <button
-              type="submit"
-              disabled={isStreaming || !inputText.trim()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-            >
-              <Send className="h-4 w-4" />
-              Send
-            </button>
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={stopStreaming}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                Stop
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!inputText.trim()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+              >
+                <Send className="h-4 w-4" />
+                Send
+              </button>
+            )}
           </form>
         </div>
       </div>

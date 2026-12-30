@@ -8,10 +8,10 @@ import time
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.ai.client import check_and_record_daily_ai_budget
+from app.ai.client import check_and_record_daily_ai_budget, record_daily_ai_tokens
 from app.ai.receipt.extractor import (
     RECEIPT_PROMPT_VERSION,
     OpenRouterReceiptVisionExtractor,
@@ -25,6 +25,7 @@ from app.ai.receipt.validator import (
     normalize_receipt_label,
 )
 from app.core.config import Settings
+from app.core.errors import BadRequestError, RateLimitError
 from app.core.telemetry import TelemetryRecorder
 from app.db.base import utcnow
 from app.models.category import Category
@@ -47,7 +48,10 @@ async def _claim_next_queued_receipt(
     async with session_factory() as session:
         stmt = (
             select(Receipt)
-            .where(Receipt.status == "queued")
+            .where(
+                Receipt.status == "queued",
+                or_(Receipt.next_retry_at.is_(None), Receipt.next_retry_at <= now),
+            )
             .order_by(Receipt.created_at.asc())
             .limit(1)
             .with_for_update(skip_locked=True)
@@ -60,6 +64,7 @@ async def _claim_next_queued_receipt(
         receipt.attempt_count += 1
         receipt.processing_started_at = now
         receipt.processing_lease_expires_at = now + timedelta(seconds=lease_seconds)
+        receipt.next_retry_at = None
         receipt.extraction_error = None
         claimed = (receipt.id, receipt.user_id, receipt.storage_path, receipt.file_type)
         await session.commit()
@@ -203,6 +208,13 @@ async def process_single_queued_receipt(
         usage = raw_response.get("usage") if isinstance(raw_response, dict) else None
         in_tokens = int(usage.get("prompt_tokens") or 0) if isinstance(usage, dict) else 0
         out_tokens = int(usage.get("completion_tokens") or 0) if isinstance(usage, dict) else 0
+        total_tokens = in_tokens + out_tokens
+        if total_tokens == 0 and isinstance(usage, dict):
+            total_tokens = int(usage.get("total_tokens") or 0)
+        if total_tokens > 0:
+            async with session_factory() as token_session:
+                await record_daily_ai_tokens(token_session, user_id, total_tokens)
+                await token_session.commit()
         if telemetry is not None:
             telemetry.record_ai_trace(
                 run_type="receipt_extraction",
@@ -266,6 +278,33 @@ async def process_single_queued_receipt(
             await session.commit()
         return True
 
+    except RateLimitError:
+        logger.info("Receipt job %s deferred due to daily AI limit", receipt_id)
+        async with session_factory() as session:
+            rec = await session.scalar(select(Receipt).where(Receipt.id == receipt_id))
+            if rec is not None and rec.status == "processing":
+                rec.processing_lease_expires_at = None
+                rec.attempt_count = max(0, rec.attempt_count - 1)
+                rec.status = "queued"
+                rec.next_retry_at = utcnow() + timedelta(
+                    seconds=settings.receipt_rate_limit_delay_seconds
+                )
+                rec.extraction_error = "Daily AI limit reached; queued for later retry."
+                await session.commit()
+        return True
+
+    except BadRequestError as exc:
+        logger.warning("Receipt job %s permanently rejected: %s", receipt_id, exc.message)
+        async with session_factory() as session:
+            rec = await session.scalar(select(Receipt).where(Receipt.id == receipt_id))
+            if rec is not None and rec.status == "processing":
+                rec.processing_lease_expires_at = None
+                rec.next_retry_at = None
+                rec.status = "failed"
+                rec.extraction_error = exc.message
+                await session.commit()
+        return True
+
     except Exception as exc:
         logger.warning("Receipt job %s failed: %s", receipt_id, type(exc).__name__)
         if telemetry is not None and ai_started is not None:
@@ -286,9 +325,13 @@ async def process_single_queued_receipt(
                 rec.processing_lease_expires_at = None
                 if rec.attempt_count >= rec.max_attempts:
                     rec.status = "failed"
+                    rec.next_retry_at = None
                     rec.extraction_error = "Receipt extraction failed after maximum retry attempts."
                 else:
                     rec.status = "queued"
+                    rec.next_retry_at = utcnow() + timedelta(
+                        seconds=settings.receipt_retry_delay_seconds
+                    )
                     rec.extraction_error = "Temporary processing error; scheduled for retry."
                 await session.commit()
         return True

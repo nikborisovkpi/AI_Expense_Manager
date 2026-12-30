@@ -88,6 +88,11 @@ class Settings(BaseSettings):
         alias="RECEIPT_PROCESSING_TIMEOUT_SECONDS",
     )
     receipt_max_attempts: int = Field(default=3, alias="RECEIPT_MAX_ATTEMPTS")
+    receipt_retry_delay_seconds: float = Field(default=0.5, alias="RECEIPT_RETRY_DELAY_SECONDS")
+    receipt_rate_limit_delay_seconds: float = Field(
+        default=60.0,
+        alias="RECEIPT_RATE_LIMIT_DELAY_SECONDS",
+    )
     receipt_worker_poll_interval_seconds: float = Field(
         default=3.0,
         alias="RECEIPT_WORKER_POLL_INTERVAL_SECONDS",

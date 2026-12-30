@@ -153,6 +153,34 @@ async def check_and_record_daily_ai_budget(
     await session.flush()
 
 
+async def record_daily_ai_tokens(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    tokens_used: int,
+) -> None:
+    """Record actual tokens consumed by a completed/failed model call without raising on cap."""
+    if tokens_used <= 0:
+        return
+    today = datetime.now(UTC).date()
+    usage = await session.scalar(
+        select(AIUsageDaily).where(
+            AIUsageDaily.user_id == user_id,
+            AIUsageDaily.usage_date == today,
+        )
+    )
+    if usage is None:
+        usage = AIUsageDaily(
+            user_id=user_id,
+            usage_date=today,
+            request_count=0,
+            total_tokens=0,
+        )
+        session.add(usage)
+        await session.flush()
+    usage.total_tokens += tokens_used
+    await session.flush()
+
+
 class OpenRouterZDRClient:
     """Provider-agnostic OpenRouter chat/vision structured output client."""
 
