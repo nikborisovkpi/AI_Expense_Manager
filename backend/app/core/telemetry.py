@@ -155,9 +155,7 @@ class TelemetryRecorder:
                     ),
                     metadata=obs_metadata,
                 )
-                end_time_ns = (
-                    time.time_ns() + latency_ms * 1_000_000 if latency_ms > 0 else None
-                )
+                end_time_ns = time.time_ns() + latency_ms * 1_000_000 if latency_ms > 0 else None
                 observation.end(end_time=end_time_ns)
         except Exception as exc:
             logger.warning("Failed to record Langfuse AI trace: %s", type(exc).__name__)

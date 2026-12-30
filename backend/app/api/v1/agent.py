@@ -47,7 +47,7 @@ async def post_agent_chat(
     profile: Profile = Depends(get_current_profile),
     settings: Settings = Depends(get_app_settings),
 ) -> StreamingResponse:
-    request.app.state.rate_limiter.check("agent_chat")
+    request.app.state.rate_limiter.check(f"agent_chat:{profile.id}")
     prepared_conv = await prepare_agent_chat_conversation(
         session=session,
         profile=profile,

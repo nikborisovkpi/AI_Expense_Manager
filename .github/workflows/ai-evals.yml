@@ -11,6 +11,9 @@ on:
     paths:
       - "backend/app/ai/**"
 
+permissions:
+  contents: read
+
 jobs:
   deterministic-benchmarks:
     name: Deterministic Receipt (20+) & Agent (30+) Benchmarks
@@ -21,11 +24,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --dev
+      - run: uv sync --frozen --dev
       - run: uv run pytest tests/evals -m "not live_evals" -q --tb=short
 
   live-openrouter-zdr-evals:
     name: Live OpenRouter ZDR Smoke & Model Check
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -46,7 +50,7 @@ jobs:
         if: steps.check.outputs.enabled == 'true'
       - uses: astral-sh/setup-uv@v5
         if: steps.check.outputs.enabled == 'true'
-      - run: uv sync --dev
+      - run: uv sync --frozen --dev
         if: steps.check.outputs.enabled == 'true'
       - if: steps.check.outputs.enabled == 'true'
         env:

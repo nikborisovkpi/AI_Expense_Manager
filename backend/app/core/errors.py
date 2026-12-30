@@ -68,9 +68,7 @@ class PayloadTooLargeError(AppError):
         message: str = "Uploaded file exceeds maximum allowed size",
         details: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(
-            status_code=413, code="file_too_large", message=message, details=details
-        )
+        super().__init__(status_code=413, code="file_too_large", message=message, details=details)
 
 
 class ValidationDomainError(AppError):

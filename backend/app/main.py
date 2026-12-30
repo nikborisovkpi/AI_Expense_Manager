@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.agents.shopping_agent import AgentModelRunner
@@ -17,6 +18,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.rate_limit import SlidingWindowRateLimiter
+from app.core.security import OriginGuardMiddleware
 from app.core.telemetry import TelemetryRecorder
 from app.db.seed import seed_reference_data
 from app.db.session import build_engine, build_session_factory
@@ -104,6 +106,14 @@ def create_app(
     application.state.rate_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60.0)
     application.state.telemetry = TelemetryRecorder(resolved_settings)
 
+    application.add_middleware(
+        OriginGuardMiddleware,
+        allowed_origins=resolved_settings.cors_origins_list,
+    )
+    application.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=resolved_settings.allowed_hosts_list,
+    )
     application.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins_list,

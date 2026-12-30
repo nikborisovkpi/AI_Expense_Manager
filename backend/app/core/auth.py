@@ -105,9 +105,7 @@ class JWTVerifier:
 
         email_raw = payload.get("email")
         email = (
-            email_raw.strip().lower()
-            if isinstance(email_raw, str) and email_raw.strip()
-            else None
+            email_raw.strip().lower() if isinstance(email_raw, str) and email_raw.strip() else None
         )
 
         user_meta = payload.get("user_metadata")

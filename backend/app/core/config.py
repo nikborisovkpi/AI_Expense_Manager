@@ -30,6 +30,10 @@ class Settings(BaseSettings):
         default="http://localhost:3000,http://127.0.0.1:3000",
         alias="CORS_ORIGINS",
     )
+    allowed_hosts: str = Field(
+        default="localhost,127.0.0.1,test,testserver,*.up.railway.app",
+        alias="ALLOWED_HOSTS",
+    )
 
     default_currency: SupportedCurrency = "RON"
     default_locale: str = "en"
@@ -149,7 +153,11 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins_list(self) -> list[str]:
-        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+        return [item.strip().rstrip("/") for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def allowed_hosts_list(self) -> list[str]:
+        return [item.strip() for item in self.allowed_hosts.split(",") if item.strip()]
 
     @property
     def fallback_models_list(self) -> list[str]:

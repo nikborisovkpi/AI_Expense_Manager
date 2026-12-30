@@ -24,6 +24,12 @@ COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
 
+RUN addgroup --system app \
+    && adduser --system --ingroup app --home /app --no-create-home app \
+    && chown -R app:app /app
+
+USER app
+
 EXPOSE 8000
 
 CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

@@ -6,6 +6,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   backend:
     name: Backend (Ruff, Mypy, Pytest + PostgreSQL)
@@ -31,9 +34,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - name: Install Python & dependencies
-        run: uv sync --frozen --dev || uv sync --dev
+        run: uv sync --frozen --dev
       - name: Ruff lint & format check
-        run: uv run ruff check .
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
       - name: Mypy type check
         run: uv run mypy app
       - name: Verify Alembic migrations on empty PostgreSQL
