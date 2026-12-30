@@ -143,6 +143,8 @@ async def create_shopping_list(
     session: AsyncSession,
     user_id: uuid.UUID,
     payload: ShoppingListCreateRequest,
+    *,
+    commit: bool = True,
 ) -> ShoppingListResponse:
     repo = BaseRepository(session, user_id, ShoppingList)
     if payload.store_id is not None:
@@ -153,8 +155,11 @@ async def create_shopping_list(
         currency=payload.currency,
         status="active",
     )
-    await session.commit()
-    await session.refresh(sl)
+    if commit:
+        await session.commit()
+        await session.refresh(sl)
+    else:
+        await session.flush()
     return await _build_list_response(session, sl)
 
 
@@ -209,6 +214,8 @@ async def add_shopping_list_item(
     user_id: uuid.UUID,
     list_id: uuid.UUID,
     payload: ShoppingListItemCreateRequest,
+    *,
+    commit: bool = True,
 ) -> ShoppingListItemResponse:
     repo = BaseRepository(session, user_id, ShoppingList)
     sl = await repo.get_by_id_or_raise(list_id)
@@ -237,8 +244,11 @@ async def add_shopping_list_item(
         is_purchased=False,
     )
     session.add(item)
-    await session.commit()
-    await session.refresh(item)
+    if commit:
+        await session.commit()
+        await session.refresh(item)
+    else:
+        await session.flush()
     return _to_item_response(item)
 
 

@@ -37,9 +37,13 @@ class ShoppingListItemCreateRequest(BaseModel):
 
     product_id: uuid.UUID | None = None
     product_name: str = Field(min_length=1, max_length=255)
-    quantity: Decimal = Field(default=Decimal("1.000"), gt=Decimal("0"))
+    quantity: Decimal = Field(
+        default=Decimal("1.000"), gt=Decimal("0"), le=Decimal("999999.999"), allow_inf_nan=False
+    )
     unit: PackageUnit = "piece"
-    estimated_price: Decimal | None = Field(default=None, ge=Decimal("0"))
+    estimated_price: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
 
 
 class ShoppingListItemUpdateRequest(BaseModel):
@@ -47,9 +51,13 @@ class ShoppingListItemUpdateRequest(BaseModel):
 
     product_id: uuid.UUID | None = None
     product_name: str | None = Field(default=None, min_length=1, max_length=255)
-    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity: Decimal | None = Field(
+        default=None, gt=Decimal("0"), le=Decimal("999999.999"), allow_inf_nan=False
+    )
     unit: PackageUnit | None = None
-    estimated_price: Decimal | None = Field(default=None, ge=Decimal("0"))
+    estimated_price: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
     is_purchased: bool | None = None
 
 

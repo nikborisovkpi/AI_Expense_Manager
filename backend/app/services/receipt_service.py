@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import uuid
 from datetime import UTC, datetime
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.receipt.extractor import validate_image_bytes
@@ -294,6 +297,9 @@ def _parse_purchase_datetime(raw_date: str | None, profile_tz_name: str) -> date
     return dt.astimezone(UTC)
 
 
+CONFIRMABLE_RECEIPT_STATUSES = frozenset({"extracted", "needs_review", "failed"})
+
+
 async def confirm_receipt_to_purchase(
     session: AsyncSession,
     profile: Profile,
@@ -303,7 +309,13 @@ async def confirm_receipt_to_purchase(
     """Atomically and idempotently confirm a reviewed receipt into Purchase + PurchaseItems."""
     user_id = profile.id
     rec_repo = BaseRepository(session, user_id, Receipt)
-    rec = await rec_repo.get_by_id_or_raise(receipt_id)
+    stmt = select(Receipt).where(Receipt.id == receipt_id, Receipt.user_id == user_id)
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        stmt = stmt.with_for_update()
+    rec = await session.scalar(stmt)
+    if rec is None:
+        raise NotFoundError("Receipt not found")
 
     # Idempotent return if already confirmed with same receipt or idempotency_key
     purch_repo = BaseRepository(session, user_id, Purchase)
@@ -313,6 +325,12 @@ async def confirm_receipt_to_purchase(
             if rec.idempotency_key == payload.idempotency_key:
                 return await build_purchase_response(session, existing_purchase)
             raise ConflictError("Receipt has already been confirmed.")
+
+    if rec.status not in CONFIRMABLE_RECEIPT_STATUSES:
+        raise ConflictError(
+            f"Receipt in status '{rec.status}' cannot be confirmed.",
+            details={"status": rec.status},
+        )
 
     existing_by_key = await purch_repo.scalar_one_or_none(
         purch_repo.scoped_select().where(Purchase.idempotency_key == payload.idempotency_key)
@@ -326,10 +344,48 @@ async def confirm_receipt_to_purchase(
             raise ValidationDomainError("Receipt has no extracted draft to confirm.")
         draft = EditableReceiptDraft.model_validate(rec.editable_draft)
 
+    if not draft.store_name.strip():
+        raise ValidationDomainError("Store name is required to confirm a receipt.")
     if not draft.items:
         raise ValidationDomainError("Receipt must have at least one product item to confirm.")
 
+    draft_warnings = validate_editable_draft(draft)
+    blocking_issues = [
+        w for w in draft_warnings if w.severity == "error" or w.code == "receipt_total_mismatch"
+    ]
+    if blocking_issues:
+        raise ValidationDomainError(
+            "Receipt draft cannot be confirmed until required fields are filled and total matches "
+            "the computed purchase sum.",
+            details={"issues": [w.model_dump(mode="json") for w in blocking_issues]},
+        )
+
     purchase_dt = _parse_purchase_datetime(draft.purchase_date, profile.timezone)
+
+    # Atomically claim the receipt row so concurrent confirms cannot create two purchases (R15)
+    claimed = cast(
+        CursorResult[Any],
+        await session.execute(
+            update(Receipt)
+            .where(
+                Receipt.id == receipt_id,
+                Receipt.user_id == user_id,
+                Receipt.purchase_id.is_(None),
+                Receipt.status.in_(tuple(CONFIRMABLE_RECEIPT_STATUSES)),
+            )
+            .values(status="confirmed", idempotency_key=payload.idempotency_key)
+        ),
+    )
+    if claimed.rowcount == 0:
+        existing_rec = await rec_repo.get_by_id(receipt_id)
+        if existing_rec is not None and existing_rec.purchase_id is not None:
+            existing_purchase = await purch_repo.get_by_id(existing_rec.purchase_id)
+            if (
+                existing_purchase is not None
+                and existing_rec.idempotency_key == payload.idempotency_key
+            ):
+                return await build_purchase_response(session, existing_purchase)
+        raise ConflictError("Receipt has already been confirmed.")
 
     # 1. Resolve or create Store (unknown stores automatically saved under fallback 'other' chain!)
     store_repo = BaseRepository(session, user_id, Store)
@@ -494,6 +550,24 @@ async def confirm_receipt_to_purchase(
     rec.editable_draft = draft.model_dump(mode="json")
 
     await mark_dashboard_insights_stale(session, user_id, purchase.currency)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        existing_rec = await rec_repo.get_by_id(receipt_id)
+        if existing_rec is not None and existing_rec.purchase_id is not None:
+            existing_purchase = await purch_repo.get_by_id(existing_rec.purchase_id)
+            if (
+                existing_purchase is not None
+                and existing_rec.idempotency_key == payload.idempotency_key
+            ):
+                return await build_purchase_response(session, existing_purchase)
+        existing_by_key_after = await purch_repo.scalar_one_or_none(
+            purch_repo.scoped_select().where(Purchase.idempotency_key == payload.idempotency_key)
+        )
+        if existing_by_key_after is not None:
+            return await build_purchase_response(session, existing_by_key_after)
+        raise ConflictError("Receipt has already been confirmed.") from exc
+
     await session.refresh(purchase)
     return await build_purchase_response(session, purchase)

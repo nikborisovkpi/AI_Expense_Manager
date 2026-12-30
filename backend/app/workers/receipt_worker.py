@@ -219,7 +219,7 @@ async def process_single_queued_receipt(
 
         async with session_factory() as session:
             rec = await session.scalar(select(Receipt).where(Receipt.id == receipt_id))
-            if rec is None or rec.status == "cancelled":
+            if rec is None or rec.status != "processing":
                 return True
 
             draft, catalog_warnings = await _enrich_draft_with_catalog(session, user_id, draft)
@@ -282,7 +282,7 @@ async def process_single_queued_receipt(
             )
         async with session_factory() as session:
             rec = await session.scalar(select(Receipt).where(Receipt.id == receipt_id))
-            if rec is not None and rec.status != "cancelled":
+            if rec is not None and rec.status == "processing":
                 rec.processing_lease_expires_at = None
                 if rec.attempt_count >= rec.max_attempts:
                     rec.status = "failed"

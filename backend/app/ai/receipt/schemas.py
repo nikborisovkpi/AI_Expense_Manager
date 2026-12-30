@@ -35,13 +35,26 @@ class ExtractedReceiptPayload(BaseModel):
     receipt_number: str | None = Field(default=None, max_length=120)
     purchase_date: str | None = Field(default=None, max_length=64)
     currency: SupportedCurrency = "RON"
-    subtotal: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
-    discounts_total: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
-    tax_total: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    subtotal: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
+    discounts_total: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
+    tax_total: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
     tax_included: bool = True
-    container_deposit_total: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
-    rounding_adjustment: Decimal = Field(default=Decimal("0.00"))
-    total: Decimal = Field(ge=Decimal("0"))
+    container_deposit_total: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
+    rounding_adjustment: Decimal = Field(
+        default=Decimal("0.00"),
+        ge=Decimal("-99999999.99"),
+        le=Decimal("99999999.99"),
+        allow_inf_nan=False,
+    )
+    total: Decimal = Field(ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False)
     items: list[ExtractedLineItem] = Field(default_factory=list)
 
 
@@ -63,13 +76,17 @@ class EditableDraftItem(BaseModel):
     matched_product_id: uuid.UUID | None = None
     alias_confidence: Literal["confirmed", "suggested", "new"] = "new"
     confirm_alias: bool = True
-    quantity: Decimal = Field(gt=Decimal("0"))
+    quantity: Decimal = Field(gt=Decimal("0"), le=Decimal("999999.999"), allow_inf_nan=False)
     unit: PackageUnit = "piece"
-    package_size: Decimal = Field(default=Decimal("1"), gt=Decimal("0"))
+    package_size: Decimal = Field(
+        default=Decimal("1"), gt=Decimal("0"), le=Decimal("999999.999"), allow_inf_nan=False
+    )
     package_unit: PackageUnit = "piece"
-    unit_price: Decimal = Field(ge=Decimal("0"))
-    discount_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
-    total_price: Decimal = Field(ge=Decimal("0"))
+    unit_price: Decimal = Field(ge=Decimal("0"), le=Decimal("9999999.9999"), allow_inf_nan=False)
+    discount_amount: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
+    total_price: Decimal = Field(ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False)
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
@@ -85,11 +102,24 @@ class EditableReceiptDraft(BaseModel):
     receipt_number: str | None = Field(default=None, max_length=120)
     purchase_date: str | None = None
     currency: SupportedCurrency = "RON"
-    subtotal: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
-    discounts_total: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
-    tax_total: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    subtotal: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
+    discounts_total: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
+    tax_total: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
     tax_included: bool = True
-    container_deposit_total: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
-    rounding_adjustment: Decimal = Field(default=Decimal("0.00"))
-    total: Decimal = Field(ge=Decimal("0"))
+    container_deposit_total: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
+    rounding_adjustment: Decimal = Field(
+        default=Decimal("0.00"),
+        ge=Decimal("-99999999.99"),
+        le=Decimal("99999999.99"),
+        allow_inf_nan=False,
+    )
+    total: Decimal = Field(ge=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False)
     items: list[EditableDraftItem] = Field(default_factory=list)

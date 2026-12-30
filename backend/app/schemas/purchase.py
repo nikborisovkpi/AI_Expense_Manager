@@ -15,17 +15,27 @@ from app.schemas.catalog import PackageUnit
 PurchaseSource = Literal["manual", "receipt"]
 
 
+MAX_MONEY = Decimal("99999999.99")
+MIN_SIGNED_MONEY = Decimal("-99999999.99")
+MAX_UNIT_PRICE = Decimal("9999999.9999")
+MAX_QUANTITY = Decimal("999999.999")
+
+
 class PurchaseItemCreateInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     product_id: uuid.UUID | None = None
     category_id: uuid.UUID | None = None
     raw_name: str = Field(min_length=1, max_length=255)
-    quantity: Decimal = Field(gt=Decimal("0"))
+    quantity: Decimal = Field(gt=Decimal("0"), le=MAX_QUANTITY, allow_inf_nan=False)
     unit: PackageUnit = "piece"
-    unit_price: Decimal = Field(ge=Decimal("0"))
-    discount_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
-    total_price: Decimal | None = Field(default=None, ge=Decimal("0"))
+    unit_price: Decimal = Field(ge=Decimal("0"), le=MAX_UNIT_PRICE, allow_inf_nan=False)
+    discount_amount: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=MAX_MONEY, allow_inf_nan=False
+    )
+    total_price: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=MAX_MONEY, allow_inf_nan=False
+    )
 
 
 class PurchaseItemUpdateRequest(BaseModel):
@@ -34,10 +44,16 @@ class PurchaseItemUpdateRequest(BaseModel):
     product_id: uuid.UUID | None = None
     category_id: uuid.UUID | None = None
     raw_name: str | None = Field(default=None, min_length=1, max_length=255)
-    quantity: Decimal | None = Field(default=None, gt=Decimal("0"))
+    quantity: Decimal | None = Field(
+        default=None, gt=Decimal("0"), le=MAX_QUANTITY, allow_inf_nan=False
+    )
     unit: PackageUnit | None = None
-    unit_price: Decimal | None = Field(default=None, ge=Decimal("0"))
-    discount_amount: Decimal | None = Field(default=None, ge=Decimal("0"))
+    unit_price: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=MAX_UNIT_PRICE, allow_inf_nan=False
+    )
+    discount_amount: Decimal | None = Field(
+        default=None, ge=Decimal("0"), le=MAX_MONEY, allow_inf_nan=False
+    )
 
 
 class PurchaseItemResponse(BaseModel):
@@ -68,13 +84,21 @@ class PurchaseCreateRequest(BaseModel):
 
     store_id: uuid.UUID | None = None
     title: str = Field(min_length=1, max_length=200)
-    subtotal: Decimal = Field(ge=Decimal("0"))
-    discounts_total: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
-    tax_total: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    subtotal: Decimal = Field(ge=Decimal("0"), le=MAX_MONEY, allow_inf_nan=False)
+    discounts_total: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=MAX_MONEY, allow_inf_nan=False
+    )
+    tax_total: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=MAX_MONEY, allow_inf_nan=False
+    )
     tax_included: bool = True
-    container_deposit_total: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
-    rounding_adjustment: Decimal = Field(default=Decimal("0.00"))
-    amount: Decimal = Field(ge=Decimal("0"))
+    container_deposit_total: Decimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0"), le=MAX_MONEY, allow_inf_nan=False
+    )
+    rounding_adjustment: Decimal = Field(
+        default=Decimal("0.00"), ge=MIN_SIGNED_MONEY, le=MAX_MONEY, allow_inf_nan=False
+    )
+    amount: Decimal = Field(ge=Decimal("0"), le=MAX_MONEY, allow_inf_nan=False)
     currency: SupportedCurrency = "RON"
     purchase_date: datetime
     description: str | None = Field(default=None, max_length=2000)

@@ -76,6 +76,8 @@ async def create_budget(
     session: AsyncSession,
     user_id: uuid.UUID,
     payload: BudgetCreateRequest,
+    *,
+    commit: bool = True,
 ) -> Budget:
     if payload.end_date is not None and payload.end_date < payload.start_date:
         raise ValidationDomainError("Budget end_date cannot precede start_date")
@@ -96,8 +98,11 @@ async def create_budget(
         start_date=payload.start_date,
         end_date=payload.end_date,
     )
-    await session.commit()
-    await session.refresh(budget)
+    if commit:
+        await session.commit()
+        await session.refresh(budget)
+    else:
+        await session.flush()
     return budget
 
 

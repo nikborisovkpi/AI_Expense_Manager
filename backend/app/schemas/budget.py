@@ -20,7 +20,7 @@ class BudgetCreateRequest(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     category_id: uuid.UUID | None = None
     store_id: uuid.UUID | None = None
-    amount: Decimal = Field(gt=Decimal("0"))
+    amount: Decimal = Field(gt=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False)
     currency: SupportedCurrency = "RON"
     period: BudgetPeriod = "monthly"
     start_date: date
@@ -33,7 +33,9 @@ class BudgetUpdateRequest(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     category_id: uuid.UUID | None = None
     store_id: uuid.UUID | None = None
-    amount: Decimal | None = Field(default=None, gt=Decimal("0"))
+    amount: Decimal | None = Field(
+        default=None, gt=Decimal("0"), le=Decimal("99999999.99"), allow_inf_nan=False
+    )
     currency: SupportedCurrency | None = None
     period: BudgetPeriod | None = None
     start_date: date | None = None

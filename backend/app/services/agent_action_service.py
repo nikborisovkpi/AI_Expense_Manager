@@ -7,9 +7,12 @@ import json
 import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError, ConflictError
@@ -190,7 +193,13 @@ async def decide_agent_action(
     idempotency_key: str,
 ) -> AgentActionResponse:
     repo = BaseRepository(session, user_id, AgentAction)
-    act = await repo.get_by_id_or_raise(action_id)
+    stmt = select(AgentAction).where(AgentAction.id == action_id, AgentAction.user_id == user_id)
+    bind = session.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        stmt = stmt.with_for_update()
+    act = await session.scalar(stmt)
+    if act is None:
+        return await repo.get_by_id_or_raise(action_id)  # type: ignore[return-value]
 
     # Idempotent replay if already processed with the exact same idempotency_key
     if act.idempotency_key == idempotency_key and act.status in ("executed", "rejected"):
@@ -214,8 +223,26 @@ async def decide_agent_action(
         raise ConflictError("Agent action arguments hash integrity check failed.")
 
     if decision == "reject":
-        act.status = "rejected"
-        act.idempotency_key = idempotency_key
+        claimed = cast(
+            CursorResult[Any],
+            await session.execute(
+                update(AgentAction)
+                .where(
+                    AgentAction.id == action_id,
+                    AgentAction.user_id == user_id,
+                    AgentAction.status == "pending",
+                )
+                .values(status="rejected", idempotency_key=idempotency_key)
+            ),
+        )
+        if claimed.rowcount == 0:
+            existing = await repo.get_by_id_or_raise(action_id)
+            if existing.idempotency_key == idempotency_key and existing.status == "rejected":
+                return AgentActionResponse.model_validate(existing)
+            raise ConflictError(
+                f"Agent action is in status '{existing.status}' and cannot be modified.",
+                details={"status": existing.status},
+            )
         if act.conversation_id is not None:
             session.add(
                 Message(
@@ -225,18 +252,38 @@ async def decide_agent_action(
                 )
             )
         await session.commit()
-        await session.refresh(act)
-        return AgentActionResponse.model_validate(act)
+        act_after = await repo.get_by_id_or_raise(action_id)
+        return AgentActionResponse.model_validate(act_after)
 
-    # Execute domain service deterministically (NO extra LLM call)
-    act.approved_at = now
-    act.status = "approved"
+    # Atomically claim the pending action before executing the domain write in the same transaction
+    claimed = cast(
+        CursorResult[Any],
+        await session.execute(
+            update(AgentAction)
+            .where(
+                AgentAction.id == action_id,
+                AgentAction.user_id == user_id,
+                AgentAction.status == "pending",
+            )
+            .values(status="approved", approved_at=now)
+        ),
+    )
+    if claimed.rowcount == 0:
+        existing = await repo.get_by_id_or_raise(action_id)
+        if existing.idempotency_key == idempotency_key and existing.status == "executed":
+            return AgentActionResponse.model_validate(existing)
+        raise ConflictError(
+            f"Agent action is in status '{existing.status}' and cannot be modified.",
+            details={"status": existing.status},
+        )
+
+    # Execute domain service deterministically in the SAME transaction (commit=False)
     result_data: dict[str, Any]
     summary_text: str
 
     if act.action_type == "create_budget":
         b_req = BudgetCreateRequest.model_validate(act.arguments)
-        created_budget = await create_budget(session, user_id, b_req)
+        created_budget = await create_budget(session, user_id, b_req, commit=False)
         result_data = {
             "budget_id": str(created_budget.id),
             "amount": str(Decimal(created_budget.amount)),
@@ -247,7 +294,7 @@ async def decide_agent_action(
         )
     elif act.action_type == "create_shopping_list":
         sl_req = ShoppingListCreateRequest.model_validate(act.arguments)
-        created_list = await create_shopping_list(session, user_id, sl_req)
+        created_list = await create_shopping_list(session, user_id, sl_req, commit=False)
         result_data = {
             "shopping_list_id": str(created_list.id),
             "name": created_list.name,
@@ -257,7 +304,7 @@ async def decide_agent_action(
         sl_id = uuid.UUID(str(act.arguments["shopping_list_id"]))
         item_args = {k: v for k, v in act.arguments.items() if k != "shopping_list_id"}
         item_req = ShoppingListItemCreateRequest.model_validate(item_args)
-        created_item = await add_shopping_list_item(session, user_id, sl_id, item_req)
+        created_item = await add_shopping_list_item(session, user_id, sl_id, item_req, commit=False)
         result_data = {
             "shopping_list_item_id": str(created_item.id),
             "product_name": created_item.product_name,
@@ -266,7 +313,6 @@ async def decide_agent_action(
     else:
         raise BadRequestError(f"Unsupported action_type {act.action_type!r}")
 
-    # Reload action in current session state & finalize status='executed'
     act_refreshed = await repo.get_by_id_or_raise(action_id)
     act_refreshed.status = "executed"
     act_refreshed.approved_at = now
@@ -283,6 +329,14 @@ async def decide_agent_action(
             )
         )
 
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        existing = await repo.get_by_id_or_raise(action_id)
+        if existing.idempotency_key == idempotency_key and existing.status == "executed":
+            return AgentActionResponse.model_validate(existing)
+        raise ConflictError("Agent action has already been processed.") from exc
+
     await session.refresh(act_refreshed)
     return AgentActionResponse.model_validate(act_refreshed)

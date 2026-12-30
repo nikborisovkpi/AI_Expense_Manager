@@ -6,6 +6,7 @@ import logging
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -122,12 +123,24 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def handle_validation_error(
         _request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        sanitized_issues: list[dict[str, Any]] = []
+        for raw_err in exc.errors():
+            issue: dict[str, Any] = {
+                "type": raw_err.get("type", "value_error"),
+                "loc": list(raw_err.get("loc", ())),
+                "msg": str(raw_err.get("msg", "Invalid value")),
+            }
+            if "ctx" in raw_err and isinstance(raw_err["ctx"], dict):
+                issue["ctx"] = {k: str(v) for k, v in raw_err["ctx"].items()}
+            sanitized_issues.append(issue)
         return JSONResponse(
             status_code=422,
-            content=_error_payload(
-                "validation_error",
-                "Request payload validation failed",
-                {"issues": exc.errors()},
+            content=jsonable_encoder(
+                _error_payload(
+                    "validation_error",
+                    "Request payload validation failed",
+                    {"issues": sanitized_issues},
+                )
             ),
         )
 
